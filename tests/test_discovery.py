@@ -1,0 +1,437 @@
+from pathlib import Path
+from subprocess import CompletedProcess
+
+import pytest
+
+from qgsmith.features.qgis.discovery.providers import (
+    FixedPathProvider,
+    FlatpakProvider,
+    GlobPathProvider,
+    PathProvider,
+    QgisDiscoveryProvider,
+    QgisDiscoveryProviderFactory,
+    WindowsRegistryProvider,
+)
+from qgsmith.features.qgis.models import (
+    QgisCandidate,
+    QgisCommand,
+    QgisEnvironment,
+    QgisEnvironmentType,
+)
+from qgsmith.features.qgis.probe import (
+    QgisProbe,
+    QgisProbeError,
+)
+from qgsmith.features.qgis.service import QgisDiscoveryService
+
+
+def test_path_provider_uses_which() -> None:
+    provider = PathProvider(which=lambda executable: "/tools/qgis")
+
+    candidates = tuple(provider.discover())
+
+    assert candidates == (
+        QgisCandidate(QgisCommand(Path("/tools/qgis")), "PATH"),
+    )
+
+
+def test_path_provider_uses_qgis_process() -> None:
+    provider = PathProvider(
+        which=lambda executable: "/tools/qgis_process",
+        executable="qgis_process",
+    )
+
+    assert tuple(provider.discover()) == (
+        QgisCandidate(QgisCommand(Path("/tools/qgis_process")), "PATH"),
+    )
+
+
+def test_glob_provider_is_bounded_to_given_root(tmp_path: Path) -> None:
+    executable = tmp_path / "QGIS 3.40" / "bin" / "qgis"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    provider = GlobPathProvider(tmp_path, "*/bin/qgis", "/opt")
+
+    assert tuple(provider.discover()) == (
+        QgisCandidate(QgisCommand(executable), "/opt"),
+    )
+
+
+def test_fixed_provider_classifies_nextgis_environment(tmp_path: Path) -> None:
+    executable = tmp_path / "ngqgis.exe"
+    executable.touch()
+    provider = FixedPathProvider(
+        (executable,), "C:\\NextGIS", QgisEnvironmentType.NEXTGIS
+    )
+
+    assert tuple(provider.discover()) == (
+        QgisCandidate(
+            QgisCommand(executable), "C:\\NextGIS", QgisEnvironmentType.NEXTGIS
+        ),
+    )
+
+
+def test_flatpak_provider_creates_sandbox_command() -> None:
+    def run(*args: object, **kwargs: object) -> CompletedProcess[str]:
+        return CompletedProcess(["flatpak"], 0, "org.qgis.qgis\n", "")
+
+    provider = FlatpakProvider(
+        which=lambda executable: "/usr/bin/flatpak", run=run
+    )
+
+    candidates = tuple(provider.discover())
+
+    assert candidates == (
+        QgisCandidate(
+            QgisCommand(Path("/usr/bin/flatpak"), ("run", "org.qgis.qgis")),
+            "Flatpak",
+            QgisEnvironmentType.FLATPAK,
+        ),
+    )
+
+
+def test_flatpak_provider_uses_ngqgis_for_nextgis_qgis() -> None:
+    def run(*args: object, **kwargs: object) -> CompletedProcess[str]:
+        return CompletedProcess(["flatpak"], 0, "com.nextgis.ngqgis\n", "")
+
+    provider = FlatpakProvider(
+        which=lambda executable: "/usr/bin/flatpak", run=run
+    )
+
+    assert tuple(provider.discover()) == (
+        QgisCandidate(
+            QgisCommand(
+                Path("/usr/bin/flatpak"),
+                ("run", "--command=ngqgis", "com.nextgis.ngqgis"),
+            ),
+            "Flatpak",
+            QgisEnvironmentType.NEXTGIS_FLATPAK,
+        ),
+    )
+
+
+def test_linux_factory_does_not_probe_appimages() -> None:
+    providers = QgisDiscoveryProviderFactory.for_linux(Path("/home/tester"))
+
+    assert not any(
+        isinstance(provider, GlobPathProvider)
+        and provider._source == "AppImage"
+        for provider in providers
+    )
+
+
+def test_windows_factory_includes_qgis_bin_launchers() -> None:
+    providers = QgisDiscoveryProviderFactory.for_windows(
+        {"ProgramFiles": r"C:\Program Files"}
+    )
+    fixed_paths = {
+        path
+        for provider in providers
+        if isinstance(provider, FixedPathProvider)
+        and provider._source in {"OSGeo4W", "standalone"}
+        for path in provider._paths
+    }
+
+    assert {
+        provider._executable
+        for provider in providers
+        if isinstance(provider, PathProvider)
+    } >= {"qgis-bin.exe", "qgis-ltr-bin.exe"}
+    assert {
+        provider._pattern
+        for provider in providers
+        if isinstance(provider, GlobPathProvider)
+    } >= {"QGIS */bin/qgis-bin.exe", "QGIS */bin/qgis-ltr-bin.exe"}
+    assert {
+        Path(r"C:\OSGeo4W\bin\qgis-bin.exe"),
+        Path(r"C:\OSGeo4W\bin\qgis-ltr-bin.exe"),
+        Path(r"C:\QGIS\bin\qgis-bin.exe"),
+        Path(r"C:\QGIS\bin\qgis-ltr-bin.exe"),
+    } <= fixed_paths
+
+
+def test_registry_provider_includes_qgis_bin_launchers(tmp_path: Path) -> None:
+    executable_directory = tmp_path / "bin"
+    executable_directory.mkdir()
+    qgis_bin = executable_directory / "qgis-bin.exe"
+    qgis_ltr_bin = executable_directory / "qgis-ltr-bin.exe"
+    qgis_bin.touch()
+    qgis_ltr_bin.touch()
+
+    class RegistryKey:
+        def __enter__(self) -> "RegistryKey":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    class Registry:
+        @staticmethod
+        def OpenKey(root_key: object, subkey_name: str) -> RegistryKey:
+            return RegistryKey()
+
+        @staticmethod
+        def QueryValueEx(
+            subkey: RegistryKey, value_name: str
+        ) -> tuple[str, object]:
+            return str(tmp_path), object()
+
+    candidates = WindowsRegistryProvider._candidates_from_subkey(
+        Registry, object(), "QGIS"
+    )
+
+    assert {candidate.command.executable for candidate in candidates} == {
+        qgis_bin,
+        qgis_ltr_bin,
+    }
+
+
+def test_parse_probe_output_ignores_other_qgis_output() -> None:
+    result = QgisProbe.parse_output(
+        "QGIS starting\n"
+        '{"prefix":"/opt/qgis","standard_plugins_path":"/opt/qgis/python/plugins",'
+        '"version":"3.40.0","python_version":"3.12.1",'
+        '"python_major":3,"python_minor":12,"qt_version":"5.15.16"}\n'
+    )
+
+    assert result.prefix == Path("/opt/qgis")
+    assert result.standard_plugins_path == Path("/opt/qgis/python/plugins")
+    assert result.python_minor == 12
+
+
+def test_probe_runs_code_in_qgis_and_resolves_its_python(
+    tmp_path: Path,
+) -> None:
+    qgis_executable = tmp_path / "qgis" / "bin" / "qgis"
+    qgis_executable.parent.mkdir(parents=True)
+    qgis_executable.touch()
+    python_executable = qgis_executable.parent / "python3.12"
+    python_executable.touch()
+    captured_command: tuple[str, ...] | None = None
+    probe_script = ""
+
+    def run(
+        command: tuple[str, ...], **kwargs: object
+    ) -> CompletedProcess[str]:
+        nonlocal captured_command, probe_script
+        captured_command = command
+        probe_script = Path(command[-1]).read_text(encoding="utf-8")
+        return CompletedProcess(
+            command,
+            0,
+            '{"prefix":"/qgis","standard_plugins_path":"/qgis/python/plugins",'
+            '"version":"3.40","python_version":"3.12.1",'
+            '"python_major":3,"python_minor":12,"qt_version":"5.15"}\n',
+            "",
+        )
+
+    environment = QgisProbe(run=run).probe(
+        QgisCandidate(QgisCommand(qgis_executable), "PATH")
+    )
+
+    assert captured_command is not None
+    assert captured_command[:3] == (
+        str(qgis_executable),
+        "--nologo",
+        "--noplugins",
+    )
+    assert captured_command[3] == "--profiles-path"
+    assert captured_command[5:8] == ("--profile", "qgsmith-probe", "--code")
+    assert "QTimer.singleShot(0, QCoreApplication.quit)" in probe_script
+    assert "QgsApplication.pkgDataPath()" in probe_script
+    assert "import os" in probe_script
+    assert environment.python_command == QgisCommand(python_executable)
+    assert environment.standard_plugins_path == Path("/qgis/python/plugins")
+
+
+def test_probe_rejects_qgis_process_without_starting_subprocess() -> None:
+    def run(*args: object, **kwargs: object) -> CompletedProcess[str]:
+        raise AssertionError("qgis_process must not receive the GUI probe")
+
+    candidate = QgisCandidate(QgisCommand(Path("/tools/qgis_process")), "PATH")
+
+    with pytest.raises(QgisProbeError, match="cannot execute"):
+        QgisProbe(run=run).probe(candidate)
+
+
+def test_probe_rejects_nextgis_process_without_starting_subprocess() -> None:
+    def run(*args: object, **kwargs: object) -> CompletedProcess[str]:
+        raise AssertionError("ngqgis_process must not receive the GUI probe")
+
+    candidate = QgisCandidate(
+        QgisCommand(Path("/tools/ngqgis_process.exe")), "NextGIS"
+    )
+
+    with pytest.raises(QgisProbeError, match="cannot execute"):
+        QgisProbe(run=run).probe(candidate)
+
+
+def test_resolve_python_follows_devtools_windows_order(tmp_path: Path) -> None:
+    qgis_executable = tmp_path / "conda" / "Library" / "bin" / "qgis.exe"
+    qgis_executable.parent.mkdir(parents=True)
+    qgis_executable.touch()
+    local_python = qgis_executable.parent / "python3.12.exe"
+    local_python.touch()
+    conda_python = qgis_executable.parent.parent.parent / "python3.exe"
+    conda_python.touch()
+
+    assert (
+        QgisProbe.resolve_python_executable(qgis_executable, 3, 12, "Windows")
+        == conda_python
+    )
+
+
+def test_resolve_python_uses_windows_standalone_apps_layout(
+    tmp_path: Path,
+) -> None:
+    qgis_executable = tmp_path / "QGIS 3.40" / "bin" / "qgis-bin.exe"
+    qgis_executable.parent.mkdir(parents=True)
+    qgis_executable.touch()
+    standalone_python = (
+        qgis_executable.parent.parent / "apps" / "Python312" / "python.exe"
+    )
+    standalone_python.parent.mkdir(parents=True)
+    standalone_python.touch()
+
+    assert (
+        QgisProbe.resolve_python_executable(qgis_executable, 3, 12, "Windows")
+        == standalone_python
+    )
+
+
+def test_resolve_python_prefers_matching_windows_standalone_version(
+    tmp_path: Path,
+) -> None:
+    qgis_executable = tmp_path / "QGIS 3.40" / "bin" / "qgis-bin.exe"
+    qgis_executable.parent.mkdir(parents=True)
+    qgis_executable.touch()
+    for version in ("Python310", "Python312"):
+        python = (
+            qgis_executable.parent.parent / "apps" / version / "python.exe"
+        )
+        python.parent.mkdir(parents=True)
+        python.touch()
+
+    assert QgisProbe.resolve_python_executable(
+        qgis_executable, 3, 12, "Windows"
+    ) == (qgis_executable.parent.parent / "apps" / "Python312" / "python.exe")
+
+
+def test_flatpak_probe_runs_inline_python_inside_sandbox() -> None:
+    captured_command: tuple[str, ...] | None = None
+
+    def run(
+        command: tuple[str, ...], **kwargs: object
+    ) -> CompletedProcess[str]:
+        nonlocal captured_command
+        captured_command = command
+        return CompletedProcess(
+            command,
+            0,
+            '{"prefix":"/app","standard_plugins_path":"/app/plugins",'
+            '"version":"3.40","python_version":"3.12.1",'
+            '"python_major":3,"python_minor":12,"qt_version":"5.15"}\n',
+            "",
+        )
+
+    candidate = QgisCandidate(
+        QgisCommand(
+            Path("/usr/bin/flatpak"),
+            ("run", "--command=ngqgis", "com.nextgis.ngqgis"),
+        ),
+        "Flatpak",
+        QgisEnvironmentType.NEXTGIS_FLATPAK,
+    )
+
+    environment = QgisProbe(run=run).probe(candidate)
+
+    assert captured_command is not None
+    assert captured_command[:5] == (
+        "/usr/bin/flatpak",
+        "run",
+        "--command=python3",
+        "com.nextgis.ngqgis",
+        "-c",
+    )
+    assert "import os" in captured_command[5]
+    assert 'QgsApplication.setPrefixPath("/app", True)' in captured_command[5]
+    assert "application = QgsApplication([], False)" in captured_command[5]
+    assert environment.python_command == QgisCommand(
+        Path("/usr/bin/flatpak"),
+        ("run", "--command=python3", "com.nextgis.ngqgis"),
+    )
+
+
+def test_resolve_python_uses_macos_brew_bin(tmp_path: Path) -> None:
+    qgis_executable = tmp_path / "bin" / "qgis"
+    qgis_executable.parent.mkdir()
+    qgis_executable.touch()
+    brew_python = qgis_executable.parent / "bin" / "python3.12"
+    brew_python.parent.mkdir()
+    brew_python.touch()
+
+    assert (
+        QgisProbe.resolve_python_executable(qgis_executable, 3, 12, "Darwin")
+        == brew_python
+    )
+
+
+class _Candidates(QgisDiscoveryProvider):
+    def __init__(self, candidates: tuple[QgisCandidate, ...]):
+        self._candidates = candidates
+
+    def discover(self) -> tuple[QgisCandidate, ...]:
+        return self._candidates
+
+
+class _Probe:
+    def probe(self, candidate: QgisCandidate) -> QgisEnvironment:
+        if candidate.source == "broken":
+            raise QgisProbeError("broken")
+        return QgisEnvironment(
+            command=candidate.command,
+            prefix=Path("/opt/qgis"),
+            standard_plugins_path=Path("/opt/qgis/python/plugins"),
+            version="3.40",
+            python_command=QgisCommand(Path("/opt/qgis/bin/python3")),
+            python_version="3.12",
+            qt_version="5.15",
+            source=candidate.source,
+        )
+
+
+def test_service_skips_broken_candidates_and_deduplicates() -> None:
+    valid = QgisCandidate(QgisCommand(Path("/opt/qgis/bin/qgis")), "known")
+    process = QgisCandidate(
+        QgisCommand(Path("/opt/qgis/bin/qgis_process")), "known"
+    )
+    broken = QgisCandidate(QgisCommand(Path("/bad/qgis")), "broken")
+    service = QgisDiscoveryService(
+        (_Candidates((valid, process, broken, valid)),), _Probe()
+    )
+
+    environments = service.discover()
+
+    assert len(environments) == 1
+    assert environments[0].command == valid.command
+    assert environments[0].process_command == process.command
+
+
+def test_service_pairs_nextgis_process_and_deduplicates_launchers() -> None:
+    first_launcher = QgisCandidate(
+        QgisCommand(Path("/opt/nextgis/qgis.exe")), "NextGIS"
+    )
+    second_launcher = QgisCandidate(
+        QgisCommand(Path("/opt/nextgis/qgis-bin.exe")), "NextGIS"
+    )
+    process = QgisCandidate(
+        QgisCommand(Path("/opt/nextgis/ngqgis_process.exe")), "NextGIS"
+    )
+    service = QgisDiscoveryService(
+        (_Candidates((first_launcher, second_launcher, process)),), _Probe()
+    )
+
+    environments = service.discover()
+
+    assert len(environments) == 1
+    assert environments[0].process_command == process.command

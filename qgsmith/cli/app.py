@@ -1,0 +1,146 @@
+"""The thin Typer adapter for qgsmith features."""
+
+import sys
+
+import typer
+
+from qgsmith.features.config.editor import QgisPythonEditorConfigurationFactory
+from qgsmith.features.config.gitignore import (
+    GithubGitignoreSource,
+    GitignoreConfigurator,
+)
+from qgsmith.features.config.pre_commit import (
+    PreCommitConfigurator,
+    PreCommitHookInstaller,
+)
+from qgsmith.features.config.vscode import (
+    QgisEnvironmentSelector,
+    VscodeConfigurator,
+)
+from qgsmith.features.qgis.cache import QgisEnvironmentCache
+from qgsmith.features.qgis.discovery.providers import (
+    QgisDiscoveryProviderFactory,
+)
+from qgsmith.features.qgis.probe import QgisProbe
+from qgsmith.features.qgis.service import QgisDiscoveryService
+from qgsmith.project.context import ProjectLocator
+
+_CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
+
+app = typer.Typer(
+    help="QGIS plugin development helper.",
+    no_args_is_help=True,
+    context_settings=_CONTEXT_SETTINGS,
+)
+qgis_app = typer.Typer(
+    help="Discover and inspect QGIS runtimes.",
+    no_args_is_help=True,
+    context_settings=_CONTEXT_SETTINGS,
+)
+config_app = typer.Typer(
+    help="Configure project development tools.",
+    no_args_is_help=True,
+    context_settings=_CONTEXT_SETTINGS,
+)
+app.add_typer(qgis_app, name="qgis")
+app.add_typer(config_app, name="config")
+
+
+@qgis_app.command("detect")
+def detect_qgis() -> None:
+    """Discover validated QGIS runtimes and replace the local cache."""
+    project = ProjectLocator().discover()
+    service = QgisDiscoveryService(
+        QgisDiscoveryProviderFactory().for_current_platform(), QgisProbe()
+    )
+    environments = service.discover()
+    cache = QgisEnvironmentCache(project.root).write(environments)
+    if not environments:
+        typer.echo(f"No usable QGIS runtime found. Wrote empty cache: {cache}")
+        return
+    typer.echo(f"Found {len(environments)} validated QGIS environment(s):")
+    for index, environment in enumerate(environments, start=1):
+        typer.echo(
+            f"{index}. QGIS {environment.version} "
+            f"({environment.environment_type.value}, {environment.source})"
+        )
+        typer.echo(f"   QGIS:   {environment.command.executable}")
+        typer.echo(f"   Python: {environment.python_command.executable}")
+        typer.echo(f"   Prefix: {environment.prefix}")
+        typer.echo(f"   Plugins: {environment.standard_plugins_path}")
+        if environment.process_command is not None:
+            typer.echo(f"   Process: {environment.process_command.executable}")
+    typer.echo(f"Cache written: {cache}")
+
+
+@config_app.command("pre-commit")
+def configure_pre_commit(
+    install: bool | None = typer.Option(
+        None,
+        "--install/--no-install",
+        help="Install pre-commit hooks after updating configuration.",
+    ),
+) -> None:
+    """Configure pre-commit, Ruff, and optionally install project hooks."""
+    project = ProjectLocator().discover()
+    gitignore = GitignoreConfigurator(project.root, GithubGitignoreSource())
+    gitignore_content = gitignore.render()
+    config_path, pyproject_path = PreCommitConfigurator(project.root).update()
+    gitignore_path = gitignore.write(gitignore_content)
+    typer.echo(f"Updated {gitignore_path}")
+    typer.echo(f"Updated {config_path}")
+    typer.echo(f"Updated {pyproject_path}")
+    installer = PreCommitHookInstaller(project.root)
+    if install is True:
+        installer.install()
+        typer.echo("Installed pre-commit hooks.")
+    elif install is None and sys.stdin.isatty() and installer.is_available():
+        if typer.confirm("Install pre-commit hooks now?", default=True):
+            installer.install()
+            typer.echo("Installed pre-commit hooks.")
+        else:
+            typer.echo("Run `pre-commit install` to install hooks later.")
+    elif install is not False:
+        if installer.is_available():
+            typer.echo("Run `pre-commit install` to install hooks.")
+        else:
+            typer.echo(
+                "pre-commit is not available on PATH. Install it, then run "
+                "`pre-commit install`."
+            )
+
+
+@config_app.command("vscode")
+def configure_vscode(
+    environment: str | None = typer.Option(
+        None,
+        "--environment",
+        "-e",
+        help="Cached environment number (1-based) or QGIS executable path.",
+    ),
+) -> None:
+    """Configure VS Code for a cached runtime and qgsmith gitignore block."""
+    project = ProjectLocator().discover()
+    selected_environment = QgisEnvironmentSelector(
+        QgisEnvironmentCache(project.root).read()
+    ).select(environment)
+    gitignore = GitignoreConfigurator(project.root, GithubGitignoreSource())
+    gitignore_content = gitignore.render()
+    settings_path, launch_path = VscodeConfigurator(project).update(
+        QgisPythonEditorConfigurationFactory(project).create(
+            selected_environment
+        )
+    )
+    gitignore_path = gitignore.write(gitignore_content)
+    typer.echo(f"Updated {gitignore_path}")
+    typer.echo(f"Updated {settings_path}")
+    typer.echo(f"Updated {launch_path}")
+
+
+def main() -> None:
+    """Run the qgsmith command-line application."""
+    try:
+        app()
+    except (OSError, RuntimeError, ValueError) as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise SystemExit(1) from None

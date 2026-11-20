@@ -1,0 +1,76 @@
+"""Generate the qgsmith-owned portion of a project's .gitignore."""
+
+from abc import ABC, abstractmethod
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import urlopen
+
+from qgsmith.features.config.managed_text import ManagedTextBlock
+from qgsmith.infrastructure.files import AtomicTextWriter
+
+
+class GitignoreTemplateSource(ABC):
+    """Fetch upstream gitignore template text."""
+
+    @abstractmethod
+    def fetch(self, template_name: str) -> str:
+        """Return one upstream template's contents."""
+
+
+class GithubGitignoreSource(GitignoreTemplateSource):
+    """Download templates from github/github/gitignore."""
+
+    base_url = "https://raw.githubusercontent.com/github/gitignore/main"
+
+    def fetch(self, template_name: str) -> str:
+        """Download a root-level upstream template."""
+        url = f"{self.base_url}/{template_name}"
+        try:
+            with urlopen(url, timeout=15) as response:  # noqa: S310 - fixed upstream URL
+                return response.read().decode("utf-8").strip()
+        except (OSError, URLError, UnicodeDecodeError) as error:
+            raise RuntimeError(
+                f"Could not download {template_name} from github/gitignore"
+            ) from error
+
+
+class GitignoreConfigurator:
+    """Own the qgsmith-managed block in a project's .gitignore."""
+
+    def __init__(
+        self,
+        project_root: Path,
+        source: GitignoreTemplateSource,
+        writer: AtomicTextWriter | None = None,
+    ):
+        self._path = project_root / ".gitignore"
+        self._source = source
+        self._writer = writer or AtomicTextWriter()
+        self._managed_block = ManagedTextBlock("qgsmith: gitignore")
+
+    def update(self) -> Path:
+        """Update the block after both templates download successfully."""
+        return self.write(self.render())
+
+    def render(self) -> str:
+        """Build the updated content without replacing the project file."""
+        python_template = self._source.fetch("Python.gitignore")
+        qt_template = self._source.fetch("Qt.gitignore")
+        managed_content = (
+            f"# Python\n{python_template}\n\n# Qt\n{qt_template}"
+            "\n\n# qgsmith\n.qgsmith/"
+        )
+        existing_content = (
+            self._path.read_text(encoding="utf-8")
+            if self._path.exists()
+            else ""
+        )
+        updated_content = self._managed_block.replace(
+            existing_content, managed_content
+        )
+        return updated_content
+
+    def write(self, content: str) -> Path:
+        """Replace the project .gitignore with previously rendered content."""
+        self._writer.write(self._path, content)
+        return self._path
