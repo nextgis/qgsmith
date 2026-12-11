@@ -1,3 +1,6 @@
+from pathlib import Path
+
+import pytest
 from typer.testing import CliRunner
 
 from qgsmith.cli.app import app
@@ -20,6 +23,47 @@ def test_short_help_is_available() -> None:
 
     assert result.exit_code == 0, result.output
 
+
+def test_init_help_is_available() -> None:
+    result = CliRunner().invoke(app, ["init", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert "--qgis-min" in result.output
+    assert "--with-tests" in result.output
+
+
+def test_create_creates_project_via_cli(tmp_path: Path) -> None:
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        [
+            "create",
+            str(tmp_path),
+            "--name",
+            "my-plugin",
+            "--layout",
+            "src",
+            "--with-tests",
+            "--no-init",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "pyproject.toml").is_file()
+    assert (tmp_path / "src" / "my_plugin" / "__init__.py").is_file()
+    assert (tmp_path / "tests" / "test_plugin.py").is_file()
+
+
+def test_create_uses_cwd_when_no_path_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["create", "--name", "my-plugin", "--no-init"])
+
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "pyproject.toml").is_file()
 
 def test_init_help_is_available() -> None:
     result = CliRunner().invoke(app, ["init", "--help"])
