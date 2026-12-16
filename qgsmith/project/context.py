@@ -1,7 +1,8 @@
 """Locate and describe a qgsmith project."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from tomlkit import parse
 
@@ -17,10 +18,13 @@ class ProjectContext:
     root: Path
     name: str
     source_root: Path
+    project_settings: dict[str, Any] = field(default_factory=dict)
+    qgsmith_settings: dict[str, Any] = field(default_factory=dict)
 
     @property
     def workspace_source_path(self) -> str:
-        """Return the VS Code path containing plugin sources."""
+        if self.source_root == self.root and (self.root / "__init__.py").is_file():
+            return "${workspaceFolder}/.."
         if self.source_root.is_relative_to(self.root / "src"):
             return "${workspaceFolder}/src"
         return "${workspaceFolder}"
@@ -58,8 +62,14 @@ class ProjectLocator:
             )
         name = project["name"]
         source_root = self._source_root(directory, name)
+        tool = data.get("tool")
+        qgsmith = tool.get("qgsmith") if isinstance(tool, dict) else None
         return ProjectContext(
-            root=directory, name=name, source_root=source_root
+            root=directory,
+            name=name,
+            source_root=source_root,
+            project_settings=dict(project),
+            qgsmith_settings=dict(qgsmith) if isinstance(qgsmith, dict) else {},
         )
 
     @staticmethod
