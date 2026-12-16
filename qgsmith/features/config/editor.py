@@ -2,7 +2,10 @@
 
 from dataclasses import dataclass
 from hashlib import sha256
+import os
+import platform
 from shlex import quote
+import subprocess
 
 from qgsmith.features.qgis.models import QgisCommand, QgisEnvironment
 from qgsmith.infrastructure.files import AtomicTextWriter
@@ -46,6 +49,17 @@ class QgisPythonEditorConfigurationFactory:
         command_key = sha256(
             "\0".join(command.invocation()).encode("utf-8")
         ).hexdigest()[:12]
+        if os.name == "nt":
+            wrapper_path = (
+                self._project.root / ".qgsmith" / f"python-{command_key}.cmd"
+            )
+            command_line = subprocess.list2cmdline(command.invocation())
+            self._writer.write(
+                wrapper_path,
+                f"@echo off\r\n{command_line} %*\r\n",
+            )
+            return str(wrapper_path)
+
         wrapper_path = (
             self._project.root / ".qgsmith" / f"python-{command_key}.sh"
         )

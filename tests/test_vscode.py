@@ -1,6 +1,7 @@
 import json
 from dataclasses import replace
 from pathlib import Path
+import platform
 
 import pytest
 
@@ -36,6 +37,9 @@ def _python_configuration(
 ) -> PythonEditorConfiguration:
     return QgisPythonEditorConfigurationFactory(project).create(environment)
 
+def _p(path: str) -> str:
+    """Return the platform-native string form of a POSIX test path."""
+    return str(Path(path))
 
 def test_vscode_create_update_preserves_user_values_and_is_idempotent(
     tmp_path: Path,
@@ -66,11 +70,11 @@ def test_vscode_create_update_preserves_user_values_and_is_idempotent(
 
     assert "// user comment" in settings_content
     assert settings["editor.tabSize"] == 2
-    assert settings["python.defaultInterpreterPath"] == "/qgis/bin/python3"
+    assert settings["python.defaultInterpreterPath"] == _p("/qgis/bin/python3")
     assert settings["python.analysis.extraPaths"] == [
         "/custom",
         "${workspaceFolder}/src",
-        "/qgis/python",
+        _p("/qgis/python"),
     ]
     assert launch["configurations"][0]["name"] == "User launch"
     qgsmith_launches = [
@@ -111,7 +115,7 @@ def test_vscode_uses_workspace_root_for_flat_plugin_layout(
 
     assert settings["python.analysis.extraPaths"] == [
         "${workspaceFolder}",
-        "/qgis/python",
+        _p("/qgis/python"),
     ]
 
 
@@ -133,8 +137,8 @@ def test_vscode_uses_qgis_package_data_path_not_prefix(tmp_path: Path) -> None:
     )
 
     settings = json.loads(settings_path.read_text(encoding="utf-8"))
-    assert "/usr/share/qgis/python" in settings["python.analysis.extraPaths"]
-    assert "/usr/python" not in settings["python.analysis.extraPaths"]
+    assert _p("/usr/share/qgis/python") in settings["python.analysis.extraPaths"]
+    assert _p("/usr/python") not in settings["python.analysis.extraPaths"]
 
 
 def test_vscode_replaces_previous_qgsmith_analysis_paths(
@@ -159,14 +163,16 @@ def test_vscode_replaces_previous_qgsmith_analysis_paths(
 
     assert settings["python.analysis.extraPaths"] == [
         "${workspaceFolder}/src",
-        "/qgis-400/python",
+        _p("/qgis-400/python"),
     ]
     assert settings["qgsmith.managedPythonAnalysisPaths"] == [
         "${workspaceFolder}/src",
-        "/qgis-400/python",
+        _p("/qgis-400/python"),
     ]
 
-
+@pytest.mark.skipif(
+    platform.system() == "Windows", reason="POSIX wrapper only"
+)
 def test_vscode_creates_executable_wrapper_for_sandbox_python(
     tmp_path: Path,
 ) -> None:

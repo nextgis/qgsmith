@@ -64,10 +64,21 @@ class QgisEnvironmentSelector:
             index = int(selection) - 1
             if 0 <= index < len(self._environments):
                 return self._environments[index]
+        selection_path = self._normalize_path(selection)
         for environment in self._environments:
-            if selection == str(environment.command.executable):
+            if selection_path == self._normalize_path(
+                str(environment.command.executable)
+            ):
                 return environment
         raise RuntimeError(f"No cached QGIS environment matches '{selection}'")
+
+    @staticmethod
+    def _normalize_path(value: str) -> str:
+        """Compare paths regardless of separator and case on Windows."""
+        try:
+            return str(Path(value).resolve())
+        except OSError:
+            return value
 
 
 class VscodeConfigurator:
