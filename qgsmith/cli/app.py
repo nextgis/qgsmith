@@ -37,6 +37,7 @@ from qgsmith.features.install.installer import (
     PluginInstaller,
 )
 from qgsmith.features.install.profiles import QgisDistribution
+from qgsmith.features.pack.packager import PackOptions, PluginPackager
 
 _CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
 
@@ -230,6 +231,22 @@ def uninstall_plugin(
     )
     typer.echo(f"Removed {project.name} from {path}")
 
+
+@app.command("pack")
+def pack_plugin(
+    output: Path | None = typer.Option(
+        None, "--output", "-o", help="Output directory (default: dist/)."
+    ),
+    keep_build: bool = typer.Option(
+        False, "--keep-build", help="Keep the staging directory for debugging."
+    ),
+) -> None:
+    """Build a distributable zip archive of the plugin."""
+    project = ProjectLocator().discover()
+    archive = PluginPackager(project).pack(
+        PackOptions(output=output, keep_build=keep_build)
+    )
+    typer.echo(str(archive))
 
 @qgis_app.command("detect")
 def detect_qgis(
