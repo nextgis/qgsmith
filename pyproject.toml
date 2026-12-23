@@ -3,6 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
+license = "GPL-2.0-or-later"
 name = "qgsmith"
 version = "0.1.0"
 description = "QGIS plugin development helper"
