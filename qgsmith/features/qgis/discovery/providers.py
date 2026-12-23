@@ -288,6 +288,14 @@ class QgisDiscoveryProviderFactory:
             PathProvider(executable="qgis-bin.exe"),
             PathProvider(executable="qgis-ltr-bin.exe"),
             PathProvider(executable="qgis_process.exe"),
+            PathProvider(
+                executable="ngqgis.exe",
+                environment_type=QgisEnvironmentType.NEXTGIS,
+            ),
+            PathProvider(
+                executable="ngqgis_process.exe",
+                environment_type=QgisEnvironmentType.NEXTGIS,
+            ),
             WindowsRegistryProvider(),
             FixedPathProvider(
                 (

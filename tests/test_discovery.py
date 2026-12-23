@@ -1,4 +1,5 @@
 from pathlib import Path
+import platform
 from subprocess import CompletedProcess
 
 import pytest
@@ -19,6 +20,7 @@ from qgsmith.features.qgis.models import (
     QgisEnvironmentType,
 )
 from qgsmith.features.qgis.probe import (
+    _PROBE_SCRIPT,
     QgisProbe,
     QgisProbeError,
 )
@@ -199,49 +201,38 @@ def test_parse_probe_output_ignores_other_qgis_output() -> None:
     assert result.python_minor == 12
 
 
-def test_probe_runs_code_in_qgis_and_resolves_its_python(
-    tmp_path: Path,
-) -> None:
-    qgis_executable = tmp_path / "qgis" / "bin" / "qgis"
-    qgis_executable.parent.mkdir(parents=True)
-    qgis_executable.touch()
-    python_executable = qgis_executable.parent / "python3.12"
-    python_executable.touch()
-    captured_command: tuple[str, ...] | None = None
-    probe_script = ""
+_SUFFIX = ".exe" if platform.system() == "Windows" else ""
 
-    def run(
-        command: tuple[str, ...], **kwargs: object
-    ) -> CompletedProcess[str]:
-        nonlocal captured_command, probe_script
-        captured_command = command
-        probe_script = Path(command[-1]).read_text(encoding="utf-8")
+def test_probe_uses_python_without_starting_qgis(tmp_path: Path) -> None:
+    qgis = tmp_path / "bin" / "qgis"
+    qgis.parent.mkdir()
+    qgis.touch()
+
+    python = qgis.parent / f"python3.12{_SUFFIX}"
+
+    python.touch()
+    captured: list[tuple[str, ...]] = []
+
+    def run(command, **kwargs):
+        captured.append(command)
         return CompletedProcess(
             command,
             0,
-            '{"prefix":"/qgis","standard_plugins_path":"/qgis/python/plugins",'
+            '{"prefix":"/qgis","standard_plugins_path":"/qgis/plugins",'
             '"version":"3.40","python_version":"3.12.1",'
             '"python_major":3,"python_minor":12,"qt_version":"5.15"}\n',
             "",
         )
 
     environment = QgisProbe(run=run).probe(
-        QgisCandidate(QgisCommand(qgis_executable), "PATH")
+        QgisCandidate(QgisCommand(qgis), "PATH")
     )
 
-    assert captured_command is not None
-    assert captured_command[:3] == (
-        str(qgis_executable),
-        "--nologo",
-        "--noplugins",
-    )
-    assert captured_command[3] == "--profiles-path"
-    assert captured_command[5:8] == ("--profile", "qgsmith-probe", "--code")
-    assert "QTimer.singleShot(0, QCoreApplication.quit)" in probe_script
-    assert "QgsApplication.pkgDataPath()" in probe_script
-    assert "import os" in probe_script
-    assert environment.python_command == QgisCommand(python_executable)
-    assert environment.standard_plugins_path == Path("/qgis/python/plugins")
+    assert captured
+    assert captured[0][0] == str(python)
+    assert captured[0][1:3] == ("-c", _PROBE_SCRIPT)
+    assert environment.python_command == QgisCommand(python)
+    assert environment.version == "3.40"
 
 
 def test_probe_rejects_qgis_process_without_starting_subprocess() -> None:
@@ -317,7 +308,9 @@ def test_resolve_python_prefers_matching_windows_standalone_version(
     ) == (qgis_executable.parent.parent / "apps" / "Python312" / "python.exe")
 
 
-def test_flatpak_probe_runs_inline_python_inside_sandbox() -> None:
+def test_flatpak_probe_runs_inline_python_inside_sandbox(tmp_path: Path) -> None:
+    flatpak = tmp_path / "flatpak"
+    flatpak.touch()
     captured_command: tuple[str, ...] | None = None
 
     def run(
@@ -335,10 +328,7 @@ def test_flatpak_probe_runs_inline_python_inside_sandbox() -> None:
         )
 
     candidate = QgisCandidate(
-        QgisCommand(
-            Path("/usr/bin/flatpak"),
-            ("run", "--command=ngqgis", "com.nextgis.ngqgis"),
-        ),
+        QgisCommand(flatpak, ("run", "--command=ngqgis", "com.nextgis.ngqgis")),
         "Flatpak",
         QgisEnvironmentType.NEXTGIS_FLATPAK,
     )
@@ -347,7 +337,7 @@ def test_flatpak_probe_runs_inline_python_inside_sandbox() -> None:
 
     assert captured_command is not None
     assert captured_command[:5] == (
-        "/usr/bin/flatpak",
+        str(flatpak),
         "run",
         "--command=python3",
         "com.nextgis.ngqgis",
@@ -357,7 +347,7 @@ def test_flatpak_probe_runs_inline_python_inside_sandbox() -> None:
     assert 'QgsApplication.setPrefixPath("/app", True)' in captured_command[5]
     assert "application = QgsApplication([], False)" in captured_command[5]
     assert environment.python_command == QgisCommand(
-        Path("/usr/bin/flatpak"),
+        flatpak,
         ("run", "--command=python3", "com.nextgis.ngqgis"),
     )
 
@@ -435,3 +425,45 @@ def test_service_pairs_nextgis_process_and_deduplicates_launchers() -> None:
 
     assert len(environments) == 1
     assert environments[0].process_command == process.command
+
+def test_resolve_python_candidates_finds_windows_standalone(
+    tmp_path: Path,
+) -> None:
+    qgis = tmp_path / "QGIS 3.40" / "bin" / "qgis-bin.exe"
+    qgis.parent.mkdir(parents=True)
+    qgis.touch()
+    python = tmp_path / "QGIS 3.40" / "apps" / "Python312" / "python.exe"
+    python.parent.mkdir(parents=True)
+    python.touch()
+
+    candidates = QgisProbe.resolve_python_candidates(qgis, "Windows")
+
+    assert python in candidates
+
+
+def test_resolve_python_candidates_finds_osgeo4w(
+    tmp_path: Path,
+) -> None:
+    qgis = tmp_path / "OSGeo4W" / "bin" / "qgis.exe"
+    qgis.parent.mkdir(parents=True)
+    qgis.touch()
+    python = tmp_path / "OSGeo4W" / "apps" / "Python312" / "python.exe"
+    python.parent.mkdir(parents=True)
+    python.touch()
+
+    candidates = QgisProbe.resolve_python_candidates(qgis, "Windows")
+
+    assert python in candidates
+
+
+def test_discover_with_report_lists_failures() -> None:
+    broken = QgisCandidate(QgisCommand(Path("/bad/qgis")), "broken")
+    service = QgisDiscoveryService(
+        (_Candidates((broken,)),), _Probe()
+    )
+
+    report = service.discover_with_report()
+
+    assert report.environments == ()
+    assert len(report.failures) == 1
+    assert "broken" in report.failures[0]

@@ -4,6 +4,8 @@ import sys
 
 import typer
 
+from qgsmith.features.config.configuration import ConfigurationCache
+from qgsmith.features.config.initializer import InitError, InitOptions, ProjectConfigurator
 from qgsmith.features.config.editor import QgisPythonEditorConfigurationFactory
 from qgsmith.features.config.gitignore import (
     GithubGitignoreSource,
@@ -17,7 +19,6 @@ from qgsmith.features.config.vscode import (
     QgisEnvironmentSelector,
     VscodeConfigurator,
 )
-from qgsmith.features.qgis.cache import QgisEnvironmentCache
 from qgsmith.features.qgis.discovery.providers import (
     QgisDiscoveryProviderFactory,
 )
@@ -45,21 +46,67 @@ config_app = typer.Typer(
 app.add_typer(qgis_app, name="qgis")
 app.add_typer(config_app, name="config")
 
+@app.command("init")
+def initialize_project(
+    qgis: str | None = typer.Option(
+        None, "--qgis", help="QGIS distribution to configure."
+    ),
+    profile: str | None = typer.Option(None, "--profile"),
+    no_venv: bool = typer.Option(False, "--no-venv"),
+    no_vscode: bool = typer.Option(False, "--no-vscode"),
+    verbose: bool = typer.Option(
+        False, "--verbose", "-v", help="Print configuration details."
+    ),
+) -> None:
+    """Prepare an existing project: QGIS, profile, venv, VS Code."""
+    project = ProjectLocator().discover()
+    configurator = ProjectConfigurator(project)
+    configuration = configurator.initialize(
+        InitOptions(
+            distribution=qgis,
+            profile=profile,
+            no_venv=no_venv,
+            no_vscode=no_vscode,
+        ),
+        progress=typer.echo if verbose else None,
+    )
+    typer.echo(f"Configured QGIS target: {configuration.active}")
+    typer.echo(
+        f"Configuration written: {ConfigurationCache(project.root).path}"
+    )
+
 
 @qgis_app.command("detect")
-def detect_qgis() -> None:
-    """Discover validated QGIS runtimes and replace the local cache."""
+def detect_qgis(
+    verbose: bool = typer.Option(
+        False, "--verbose", "-v", help="Print discovery details."
+    ),
+) -> None:
+    """Discover validated QGIS runtimes and store them in configure.json."""
     project = ProjectLocator().discover()
     service = QgisDiscoveryService(
         QgisDiscoveryProviderFactory().for_current_platform(), QgisProbe()
     )
-    environments = service.discover()
-    cache = QgisEnvironmentCache(project.root).write(environments)
-    if not environments:
-        typer.echo(f"No usable QGIS runtime found. Wrote empty cache: {cache}")
+    report = service.discover_with_report()
+    cache = ConfigurationCache(project.root)
+    cache.write_discovered(report.environments)
+    if verbose:
+        for line in report.lines():
+            typer.echo(line)
+    if not report.environments:
+        typer.echo(
+            f"No usable QGIS runtime found. Updated: {cache.path}"
+        )
+        if not verbose and report.failures:
+            typer.echo(
+                f"Run `qgsmith qgis detect -v` to see {len(report.failures)} "
+                "failure(s)."
+            )
         return
-    typer.echo(f"Found {len(environments)} validated QGIS environment(s):")
-    for index, environment in enumerate(environments, start=1):
+    typer.echo(
+        f"Found {len(report.environments)} validated QGIS environment(s):"
+    )
+    for index, environment in enumerate(report.environments, start=1):
         typer.echo(
             f"{index}. QGIS {environment.version} "
             f"({environment.environment_type.value}, {environment.source})"
@@ -70,7 +117,7 @@ def detect_qgis() -> None:
         typer.echo(f"   Plugins: {environment.standard_plugins_path}")
         if environment.process_command is not None:
             typer.echo(f"   Process: {environment.process_command.executable}")
-    typer.echo(f"Cache written: {cache}")
+    typer.echo(f"Cache written: {cache.path}")
 
 
 @config_app.command("pre-commit")
@@ -121,9 +168,16 @@ def configure_vscode(
 ) -> None:
     """Configure VS Code for a cached runtime and qgsmith gitignore block."""
     project = ProjectLocator().discover()
-    selected_environment = QgisEnvironmentSelector(
-        QgisEnvironmentCache(project.root).read()
-    ).select(environment)
+    configuration = ConfigurationCache(project.root).read()
+    environments = configuration.discovered
+    if not environments:
+        raise RuntimeError(
+            "No QGIS environments found; run `qgsmith init` or "
+            "`qgsmith qgis detect` first"
+        )
+    selected_environment = QgisEnvironmentSelector(environments).select(
+        environment
+    )
     gitignore = GitignoreConfigurator(project.root, GithubGitignoreSource())
     gitignore_content = gitignore.render()
     settings_path, launch_path = VscodeConfigurator(project).update(

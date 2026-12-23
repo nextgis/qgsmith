@@ -19,3 +19,11 @@ def test_short_help_is_available() -> None:
     result = CliRunner().invoke(app, ["qgis", "detect", "-h"])
 
     assert result.exit_code == 0, result.output
+
+
+def test_init_help_is_available() -> None:
+    result = CliRunner().invoke(app, ["init", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert "--qgis" in result.output
+    assert "--no-venv" in result.output
