@@ -18,7 +18,13 @@ class Target:
 
     @property
     def destination(self) -> tuple[str, ...]:
-        return (self.provider, self.server, self.repository, self.package, self.tag)
+        return (
+            self.provider,
+            self.server,
+            self.repository,
+            self.package,
+            self.tag,
+        )
 
     def describe(self) -> str:
         parts = (

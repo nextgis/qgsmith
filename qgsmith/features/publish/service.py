@@ -8,7 +8,14 @@ from qgsmith.features.check import Artifact, check
 from qgsmith.features.pack.packager import PackOptions, PluginPackager
 from qgsmith.project.context import ProjectContext
 
+from .forge import prepare_forge
 from .plan import Target
+
+
+def prepare_target(target: Target, artifact: Artifact) -> Callable[[], None]:
+    if target.provider in ("github", "gitlab"):
+        return prepare_forge(target, artifact)
+    raise RuntimeError(f"Unavailable provider: {target.provider}")
 
 
 @contextmanager

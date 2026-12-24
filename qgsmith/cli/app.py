@@ -40,7 +40,7 @@ from qgsmith.features.install.profiles import QgisDistribution
 from qgsmith.features.pack.packager import PackOptions, PluginPackager
 from qgsmith.features.check import check
 from qgsmith.features.publish.plan import plan
-from qgsmith.features.publish.service import snapshot
+from qgsmith.features.publish.service import prepare_target, publish, snapshot
 
 _CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
 
@@ -89,6 +89,7 @@ def publish_plugin(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Check the ZIP and show the plan offline."
     ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Confirm publication."),
 ) -> None:
     """Publish one checked ZIP to selected repositories."""
     if bool(target) == all_targets:
@@ -100,8 +101,11 @@ def publish_plugin(
         typer.echo(f"{artifact.path.name} SHA-256: {artifact.digest}")
         for item in targets:
             typer.echo(item.describe())
-        if not dry_run:
-            raise RuntimeError("No publication backend registered")
+        if dry_run:
+            return
+        if not yes:
+            typer.confirm("Publish this ZIP?", abort=True)
+        publish(targets, artifact, prepare_target, typer.echo)
 
 @app.command("create")
 def create_project(
