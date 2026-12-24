@@ -4,7 +4,7 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
-from qgsmith.features.check import Artifact, check
+from qgsmith.features.check import Artifact, check, validate_identity
 from qgsmith.features.pack.packager import PackOptions, PluginPackager
 from qgsmith.project.context import ProjectContext
 
@@ -29,6 +29,7 @@ def snapshot(
     project: ProjectContext, archive: Path | None
 ) -> Iterator[Artifact]:
     with TemporaryDirectory() as directory:
+        validate_identity(project)
         root = Path(directory)
         if archive is None:
             path = PluginPackager(project).pack(PackOptions(output=root))

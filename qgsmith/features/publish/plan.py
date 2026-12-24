@@ -52,9 +52,11 @@ def _target(
         "repka": {"repository", "server", "package"},
         "qgis": set(),
     }
-    if provider not in options or set(config) - options[provider] - {
-        "provider"
-    }:
+    if (
+        not provider
+        or provider not in options
+        or set(config) - options[provider] - {"provider"}
+    ):
         raise ValueError(f"Unknown provider or options for {name}")
     repo = config.get("repository", "")
     tag = config.get("tag", "{version}").replace("{version}", artifact.version)
@@ -102,6 +104,12 @@ def _target(
         provider == "github" and repo.count("/") != 1
     ):
         raise ValueError(f"Invalid repository for {name}")
+    if provider == "gitlab":
+        host, _, path = repo.partition("/")
+        if "." not in host:
+            repo = f"gitlab.com/{repo}"
+        elif "/" not in path:
+            raise ValueError("Expected GitLab HOST/GROUP/PROJECT")
     return Target(name, provider, repo, tag, title)
 
 

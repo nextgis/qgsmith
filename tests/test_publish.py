@@ -50,7 +50,8 @@ def test_forge(monkeypatch, provider, cli, artifact):
     from qgsmith.features.publish.plan import Target
 
     calls = []
-    target = Target("test", provider, "org/project", "v1", "Title")
+    repo = "org/project" if cli == "gh" else "gitlab.com/org/project"
+    target = Target("test", provider, repo, "v1", "Title")
     assets = [{"name": "plugin.zip"}]
 
     def run(command, **kwargs):
@@ -136,3 +137,47 @@ def test_qgis_submission(tmp_path, artifact, monkeypatch, final):
     assert b"plugin bytes" in body
     assert b'name="package"' in body
     assert headers["Authorization"] == "Bearer test"
+
+
+def test_offline_cli(tmp_path, monkeypatch):
+    pytest.importorskip("bandit")
+    from typer.testing import CliRunner
+
+    from qgsmith.cli.app import app
+    from qgsmith.features.pack.packager import PluginPackager
+
+    project = _project(tmp_path)
+    (project.source_root / "plugin.py").write_text("value = 1")
+    path = PluginPackager(project).pack()
+    with (project.root / "pyproject.toml").open("a") as config:
+        config.write('\n[tool.qgsmith.publish.official]\nprovider="qgis"\n')
+    monkeypatch.chdir(project.root)
+    monkeypatch.delenv("QGIS_PLUGIN_TOKEN", raising=False)
+    runner = CliRunner()
+    assert runner.invoke(app, ["publish"]).exit_code == 2
+    for action in (["check"], ["publish", "--dry-run", "--all"]):
+        result = runner.invoke(app, [*action, str(path)])
+        assert result.exit_code == 0, result.exception
+        assert "SHA-256" in result.output
+    assert "plugins.qgis.org" in result.output
+
+
+def test_partial_failure_stops_batch(tmp_path, artifact):
+    project = _project(tmp_path)
+    project.qgsmith_settings["publish"] = {
+        key: {"provider": "github", "repository": f"org/{key}"}
+        for key in ("one", "two", "three")
+    }
+    calls = []
+
+    def prepare(target, checked):
+        def upload():
+            calls.append((target.name, checked))
+            if target.name == "two":
+                raise RuntimeError("network")
+
+        return upload
+
+    with pytest.raises(RuntimeError, match="two: publication not confirmed"):
+        publish(plan(project, artifact, [], True), artifact, prepare, print)
+    assert calls == [("one", artifact), ("two", artifact)]

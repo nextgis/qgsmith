@@ -1,22 +1,22 @@
 """The thin Typer adapter for qgsmith features."""
 
 import sys
+from pathlib import Path
+from typing import Annotated
 
 import typer
 
-from pathlib import Path
-
+from qgsmith.features.check import check
 from qgsmith.features.config.configuration import ConfigurationCache
-from qgsmith.features.config.initializer import InitError, InitOptions, ProjectConfigurator
-from qgsmith.features.scaffold.initializer import (
-    CreateOptions,
-    ProjectInitializer,
-)
-
 from qgsmith.features.config.editor import QgisPythonEditorConfigurationFactory
 from qgsmith.features.config.gitignore import (
     GithubGitignoreSource,
     GitignoreConfigurator,
+)
+from qgsmith.features.config.initializer import (
+    InitError,
+    InitOptions,
+    ProjectConfigurator,
 )
 from qgsmith.features.config.pre_commit import (
     PreCommitConfigurator,
@@ -26,21 +26,24 @@ from qgsmith.features.config.vscode import (
     QgisEnvironmentSelector,
     VscodeConfigurator,
 )
-from qgsmith.features.qgis.discovery.providers import (
-    QgisDiscoveryProviderFactory,
-)
-from qgsmith.features.qgis.probe import QgisProbe
-from qgsmith.features.qgis.service import QgisDiscoveryService
-from qgsmith.project.context import ProjectLocator
 from qgsmith.features.install.installer import (
     InstallOptions,
     PluginInstaller,
 )
 from qgsmith.features.install.profiles import QgisDistribution
 from qgsmith.features.pack.packager import PackOptions, PluginPackager
-from qgsmith.features.check import check
 from qgsmith.features.publish.plan import plan
 from qgsmith.features.publish.service import prepare_target, publish, snapshot
+from qgsmith.features.qgis.discovery.providers import (
+    QgisDiscoveryProviderFactory,
+)
+from qgsmith.features.qgis.probe import QgisProbe
+from qgsmith.features.qgis.service import QgisDiscoveryService
+from qgsmith.features.scaffold.initializer import (
+    CreateOptions,
+    ProjectInitializer,
+)
+from qgsmith.project.context import ProjectLocator
 
 _CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
 
@@ -63,11 +66,15 @@ app.add_typer(qgis_app, name="qgis")
 app.add_typer(config_app, name="config")
 
 
+Archive = Annotated[
+    Path | None,
+    typer.Argument(help="Plugin ZIP. Omit to build from the current project."),
+]
+
+
 @app.command("check")
 def check_plugin(
-    archive: Path | None = typer.Argument(
-        None, help="Plugin ZIP. Omit to build from the current project."
-    ),
+    archive: Archive = None,
 ) -> None:
     """Check ZIP layout, metadata, Python syntax and Bandit findings."""
     artifact = check(ProjectLocator().discover(), archive)
@@ -77,19 +84,22 @@ def check_plugin(
 @app.command("publish")
 def publish_plugin(
     ctx: typer.Context,
-    archive: Path | None = typer.Argument(
-        None, help="Plugin ZIP. Omit to build from the current project."
-    ),
-    target: list[str] | None = typer.Option(
-        None, "--target", "-t", help="Named destination. Repeat to combine."
-    ),
+    archive: Archive = None,
+    target: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--target", "-t", help="Named destination. Repeat to combine."
+        ),
+    ] = None,
     all_targets: bool = typer.Option(
         False, "--all", help="Select every configured destination."
     ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Check the ZIP and show the plan offline."
     ),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Confirm publication."),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Confirm publication."
+    ),
 ) -> None:
     """Publish one checked ZIP to selected repositories."""
     if bool(target) == all_targets:
@@ -107,6 +117,7 @@ def publish_plugin(
             typer.confirm("Publish this ZIP?", abort=True)
         publish(targets, artifact, prepare_target, typer.echo)
 
+
 @app.command("create")
 def create_project(
     path: Path = typer.Argument(Path("."), help="Directory to create."),
@@ -116,11 +127,13 @@ def create_project(
     with_tests: bool = typer.Option(False, "--with-tests"),
     force: bool = typer.Option(False, "--force"),
     layout: str = typer.Option(
-        "root", "--layout",
+        "root",
+        "--layout",
         help="Source layout: 'src' (src/<package>) or 'root' (<package>).",
     ),
     qgis: str | None = typer.Option(
-        None, "--qgis",
+        None,
+        "--qgis",
         help="QGIS distribution to configure (vanilla, nextgis, ...).",
     ),
     profile: str | None = typer.Option(None, "--profile"),

@@ -229,6 +229,66 @@ It sets the Python interpreter to the QGIS-associated Python executable, adds QG
 
 > Run `qgsmith qgis detect` before `qgsmith config vscode`.
 
+## Check and publish a plugin
+
+Install `qgsmith[check]` for Bandit, or `qgsmith[check,repka]` to also use
+Repka. Run the commands from a trusted project containing `pyproject.toml`.
+Configure named destinations there:
+
+```toml
+[tool.qgsmith.publish.official]
+provider = "qgis"
+
+[tool.qgsmith.publish.github]
+provider = "github"
+repository = "owner/project"
+tag = "{version}"
+title = "v{version}"
+
+[tool.qgsmith.publish.internal]
+provider = "gitlab"
+repository = "gitlab.example.com/group/project"
+tag = "v{version}"
+
+[tool.qgsmith.publish.repka]
+provider = "repka"
+repository = "qgis"
+server = "https://rm.nextgis.com"
+```
+
+```bash
+qgsmith check
+qgsmith check dist/example-1.0.zip
+qgsmith publish --all --dry-run dist/example-1.0.zip
+qgsmith publish -t github -t official dist/example-1.0.zip
+```
+
+Without a ZIP, `check` builds in `dist/` and `publish` builds in a temporary
+directory. Both validate archive paths, the 512 MiB unpacked size limit,
+the plugin entry point, required metadata, project version and Python syntax
+under the running interpreter. Bandit scans the extracted package. Any finding
+or scan error stops publication. These checks do not guarantee moderation
+approval or compatibility with other Python versions.
+
+`--dry-run` prints the SHA-256 and destinations offline. A real run asks for
+confirmation (`--yes` for CI), checks all destinations, then sends the same
+ZIP in order. Only new releases are supported. A failed operation stops the
+batch; earlier uploads remain. Inspect remote state before retrying and select
+only missing destinations. Remote checks and writes are not atomic.
+
+- **GitHub**: authenticate `gh`. If omitted, `repository` is inferred from a
+  github.com `project.urls.Repository` URL.
+- **GitLab**: authenticate `glab`. Use `group/project` on gitlab.com or include
+  the host for self-managed instances. Both Git providers require a published
+  tag. The default tag is `{version}`, the title is `v{version}`, and release
+  notes use the packaged changelog. The CLI verifies the release asset name.
+- **Repka**: configure `repka-sdk` credentials for the selected HTTPS server
+  (default `https://rm.nextgis.com`). The QGIS repository and package must
+  already exist. Set `package` if its name differs from `project.name`.
+- **QGIS**: set `QGIS_PLUGIN_TOKEN` to an access token for the existing plugin
+  at plugins.qgis.org. The command checks that the new version page appears.
+  Approval is a separate step. Keep credentials outside `pyproject.toml`.
+
 ## Typical workflow
 
 ```bash
@@ -265,8 +325,8 @@ Configuration updates are designed to preserve unrelated user settings. Managed 
 Install development dependencies and run the test suite:
 
 ```bash
-uv sync
-uv run pytest
+uv sync --all-extras
+uv run --all-extras pytest
 ```
 
 Run Ruff:

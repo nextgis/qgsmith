@@ -43,8 +43,6 @@ def prepare_forge(target: Target, artifact: Artifact) -> Callable[[], None]:
         flags = ["--verify-tag", "--title", target.title]
     else:
         host, _, project = repo.partition("/")
-        if "." not in host:
-            host, project = "gitlab.com", repo
         api = [cli, "api", "--hostname", host]
         prefix = f"projects/{quote(project, safe='')}"
         reference = f"{prefix}/repository/tags/{tag}"

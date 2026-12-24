@@ -67,12 +67,15 @@ def _write_source(path: Path, data: bytes, name: str) -> None:
 
 
 def _bandit(root: Path) -> None:
-    result = subprocess.run(
-        [sys.executable, "-I", "-m", "bandit", "-qr", ".", "-f", "json"],
-        cwd=root,
-        capture_output=True,
-        timeout=180,
-    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-m", "bandit", "-qr", ".", "-f", "json"],
+            cwd=root,
+            capture_output=True,
+            timeout=180,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("Bandit timed out") from exc
     if b"No module named bandit" in result.stderr:
         raise RuntimeError(
             "Install security checks with pip install 'qgsmith[check]'"
@@ -91,10 +94,15 @@ def _bandit(root: Path) -> None:
         raise RuntimeError("Bandit failed:\n" + "\n".join(issues))
 
 
-def check(project: ProjectContext, archive: Path | None = None) -> Artifact:
+def validate_identity(project: ProjectContext) -> str:
     version = plugin_version(project.project_settings.get("version"))
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", project.name):
         raise ValueError("Invalid plugin package name")
+    return version
+
+
+def check(project: ProjectContext, archive: Path | None = None) -> Artifact:
+    version = validate_identity(project)
     path = (archive or PluginPackager(project).pack()).resolve()
     if path.suffix != ".zip":
         raise ValueError("Expected a ZIP archive")
