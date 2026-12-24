@@ -8,6 +8,53 @@ from qgsmith.features.publish.plan import plan
 from qgsmith.features.publish.service import publish
 
 
+@pytest.mark.parametrize(
+    "status,match", [(200, True), (200, False), (403, False)]
+)
+def test_existing_qgis_release(artifact, monkeypatch, status, match):
+    from dataclasses import replace
+    from hashlib import sha256
+    from unittest.mock import Mock
+
+    from qgsmith.features.publish import qgis
+    from qgsmith.features.publish.plan import Target
+
+    data = b"PK\x03\x04example"
+    if match:
+        artifact = replace(artifact, digest=sha256(data).hexdigest())
+    monkeypatch.delenv("QGIS_PLUGIN_TOKEN", raising=False)
+    connection = Mock()
+    response = connection.getresponse.return_value
+    response.status = status
+    response.read.return_value = data
+    monkeypatch.setattr(qgis, "HTTPSConnection", Mock(return_value=connection))
+    monkeypatch.setattr(qgis, "_request", Mock(side_effect=[200, 200]))
+    targets = [
+        Target(key, key, "repo", "1", "title") for key in ("github", "qgis")
+    ]
+    upload = Mock()
+    messages = []
+
+    def prepare(target, checked):
+        return (
+            upload
+            if target.provider == "github"
+            else qgis.prepare_qgis(checked)
+        )
+
+    if match:
+        publish(targets, artifact, prepare, messages.append)
+        upload.assert_called_once()
+        assert messages[-1].startswith("Skipped qgis")
+    else:
+        with pytest.raises(RuntimeError, match="differs|unavailable"):
+            publish(targets, artifact, prepare, messages.append)
+        upload.assert_not_called()
+    connection.request.assert_called_once_with(
+        "GET", "/plugins/plugin/version/1.0/download/"
+    )
+
+
 @pytest.fixture
 def artifact():
     return Artifact(Path("plugin.zip"), "plugin", "1.0", "abc", "notes", False)

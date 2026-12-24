@@ -25,18 +25,39 @@ def _request(
         connection.close()
 
 
-def prepare_qgis(artifact: Artifact) -> Callable[[], None]:
-    token = os.environ.get("QGIS_PLUGIN_TOKEN")
-    if not token:
-        raise RuntimeError("Set QGIS_PLUGIN_TOKEN to a plugin access token")
+def _download_digest(version: str) -> str:
+    connection = HTTPSConnection("plugins.qgis.org", timeout=60)
+    try:
+        connection.request("GET", version + "download/")
+        response = connection.getresponse()
+        if response.status != 200:
+            raise RuntimeError("QGIS download unavailable; check validation")
+        data = response.read(25_000_001)
+        if len(data) > 25_000_000 or not data.startswith(b"PK\x03\x04"):
+            raise RuntimeError("Unexpected QGIS download; cannot compare ZIP")
+        return sha256(data).hexdigest()
+    except (HTTPException, OSError) as exc:
+        raise RuntimeError("Cannot verify QGIS download") from exc
+    finally:
+        connection.close()
+
+
+def prepare_qgis(artifact: Artifact) -> Callable[[], None] | None:
     plugin = f"/plugins/{artifact.package}/"
     version = f"{plugin}version/{quote(artifact.version, safe='')}/"
     if _request(plugin) != 200:
         raise RuntimeError("Expected an existing QGIS plugin")
-    if _request(version) != 404:
-        raise RuntimeError(
-            "QGIS version already exists or could not be checked"
-        )
+    status = _request(version)
+    if status == 200:
+        digest = _download_digest(version)
+        if digest == artifact.digest:
+            return None
+        raise RuntimeError(f"QGIS version differs; remote SHA-256: {digest}")
+    if status != 404:
+        raise RuntimeError("Could not check QGIS version")
+    token = os.environ.get("QGIS_PLUGIN_TOKEN")
+    if not token:
+        raise RuntimeError("Set QGIS_PLUGIN_TOKEN to a plugin access token")
 
     def upload() -> None:
         payload = artifact.path.read_bytes()

@@ -54,7 +54,7 @@ def prepare_submission(
     artifact: Artifact,
     report: Callable[[str], None],
     confirm: Callable[[str, str], bool],
-) -> Callable[[], None]:
+) -> Callable[[], None] | None:
     review_qgis(project, artifact, report, online=True)
     for key, question in CHECKLIST.items():
         if not confirm(key, question):
@@ -80,19 +80,20 @@ def snapshot(
 def publish(
     targets: list[Target],
     artifact: Artifact,
-    prepare: Callable[[Target, Artifact], Callable[[], None]],
+    prepare: Callable[[Target, Artifact], Callable[[], None] | None],
     report: Callable[[str], None],
 ) -> None:
     uploads = [(target, prepare(target, artifact)) for target in targets]
     for target, upload in uploads:
+        if upload is None:
+            report(f"Skipped {target.name}: identical ZIP (SHA-256)")
+            continue
         report(f"Publishing to {target.name}")
         _upload(target, upload)
+        message = f"Published to {target.name}"
         if target.provider == "qgis":
-            report(
-                f"Submitted to {target.name}; check validation and approval"
-            )
-        else:
-            report(f"Published to {target.name}")
+            message = f"Submitted to {target.name}; check QGIS status"
+        report(message)
 
 
 def _upload(target: Target, upload: Callable[[], None]) -> None:

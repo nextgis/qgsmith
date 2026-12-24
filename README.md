@@ -277,7 +277,9 @@ approval or compatibility with other Python versions.
 
 `--dry-run` prints the SHA-256 and destinations offline. A real run asks for
 confirmation (`--yes` skips only this general prompt), checks all destinations, then sends the same
-ZIP in order. Only new releases are supported. A failed operation stops the
+ZIP in order. Existing QGIS versions are skipped when the public ZIP has the
+same SHA-256. A different or unavailable ZIP stops the batch before uploads.
+No existing version is overwritten. A failed operation stops the
 batch; earlier uploads remain. Inspect remote state before retrying and select
 only missing destinations. Remote checks and writes are not atomic.
 
