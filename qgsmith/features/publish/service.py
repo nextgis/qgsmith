@@ -1,0 +1,44 @@
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
+
+from qgsmith.features.check import Artifact, check
+from qgsmith.features.pack.packager import PackOptions, PluginPackager
+from qgsmith.project.context import ProjectContext
+
+from .plan import Target
+
+
+@contextmanager
+def snapshot(
+    project: ProjectContext, archive: Path | None
+) -> Iterator[Artifact]:
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        if archive is None:
+            path = PluginPackager(project).pack(PackOptions(output=root))
+        else:
+            path = root / archive.name
+            copyfile(archive, path)
+        yield check(project, path)
+
+
+def publish(
+    targets: list[Target],
+    artifact: Artifact,
+    prepare: Callable[[Target, Artifact], Callable[[], None]],
+    report: Callable[[str], None],
+) -> None:
+    uploads = [(target, prepare(target, artifact)) for target in targets]
+    for target, upload in uploads:
+        report(f"Publishing to {target.name}")
+        try:
+            upload()
+        except Exception as exc:
+            raise RuntimeError(
+                f"{target.name}: publication not confirmed; "
+                "inspect the destination before retrying"
+            ) from exc
+        report(f"Published to {target.name}")

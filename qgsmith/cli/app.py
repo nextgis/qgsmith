@@ -39,6 +39,8 @@ from qgsmith.features.install.installer import (
 from qgsmith.features.install.profiles import QgisDistribution
 from qgsmith.features.pack.packager import PackOptions, PluginPackager
 from qgsmith.features.check import check
+from qgsmith.features.publish.plan import plan
+from qgsmith.features.publish.service import snapshot
 
 _CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
 
@@ -63,11 +65,43 @@ app.add_typer(config_app, name="config")
 
 @app.command("check")
 def check_plugin(
-    archive: Path | None = typer.Argument(None, help="Plugin ZIP. Omit to build from the current project."),
+    archive: Path | None = typer.Argument(
+        None, help="Plugin ZIP. Omit to build from the current project."
+    ),
 ) -> None:
     """Check ZIP layout, metadata, Python syntax and Bandit findings."""
     artifact = check(ProjectLocator().discover(), archive)
     typer.echo(f"Checked {artifact.path} (SHA-256: {artifact.digest})")
+
+
+@app.command("publish")
+def publish_plugin(
+    ctx: typer.Context,
+    archive: Path | None = typer.Argument(
+        None, help="Plugin ZIP. Omit to build from the current project."
+    ),
+    target: list[str] | None = typer.Option(
+        None, "--target", "-t", help="Named destination. Repeat to combine."
+    ),
+    all_targets: bool = typer.Option(
+        False, "--all", help="Select every configured destination."
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Check the ZIP and show the plan offline."
+    ),
+) -> None:
+    """Publish one checked ZIP to selected repositories."""
+    if bool(target) == all_targets:
+        typer.echo(ctx.get_help(), err=True)
+        raise typer.BadParameter("Specify --target or --all")
+    project = ProjectLocator().discover()
+    with snapshot(project, archive) as artifact:
+        targets = plan(project, artifact, target or [], all_targets)
+        typer.echo(f"{artifact.path.name} SHA-256: {artifact.digest}")
+        for item in targets:
+            typer.echo(item.describe())
+        if not dry_run:
+            raise RuntimeError("No publication backend registered")
 
 @app.command("create")
 def create_project(
