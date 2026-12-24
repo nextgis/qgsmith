@@ -329,7 +329,6 @@ Preserve the package identifier between releases. See the official
 [approval process](https://plugins.qgis.org/docs/approval),
 [FAQ](https://plugins.qgis.org/docs/faq) and
 [security scanning](https://plugins.qgis.org/docs/security-scanning).
-Further publication work is tracked in [ROADMAP.md](ROADMAP.md).
 
 ## Typical workflow
 
