@@ -110,3 +110,29 @@ def test_repka(monkeypatch, artifact):
     upload()
     assert create.call_args.args[2].tags == ["1.0"]
     assert create.call_args.args[1] == [artifact.path]
+
+
+@pytest.mark.parametrize("final", [200, 404])
+def test_qgis_submission(tmp_path, artifact, monkeypatch, final):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    from qgsmith.features.publish import qgis
+
+    path = tmp_path / "plugin.zip"
+    path.write_bytes(b"plugin bytes")
+    request = Mock(side_effect=[200, 404, 302, final])
+    monkeypatch.setattr(qgis, "_request", request)
+    monkeypatch.setenv("QGIS_PLUGIN_TOKEN", "test")
+    upload = qgis.prepare_qgis(replace(artifact, path=path))
+    assert request.call_count == 2
+    if final == 404:
+        with pytest.raises(RuntimeError, match="not confirmed"):
+            upload()
+    else:
+        upload()
+    endpoint, body, headers = request.call_args_list[2].args
+    assert endpoint == "/plugins/api/plugin/version/add/"
+    assert b"plugin bytes" in body
+    assert b'name="package"' in body
+    assert headers["Authorization"] == "Bearer test"
