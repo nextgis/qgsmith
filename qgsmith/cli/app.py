@@ -119,6 +119,11 @@ def publish_plugin(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Check the ZIP and show the plan offline."
     ),
+    replace: bool = typer.Option(
+        False,
+        "--replace",
+        help="Replace a conflicting same-name ZIP on GitHub, GitLab or Repka.",
+    ),
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Confirm publication."
     ),
@@ -130,6 +135,10 @@ def publish_plugin(
     project = ProjectLocator().discover()
     with snapshot(project, archive) as artifact:
         targets = plan(project, artifact, target or [], all_targets)
+        if replace:
+            if all(item.provider == "qgis" for item in targets):
+                raise typer.BadParameter("QGIS replacement is unsupported")
+            typer.echo("Replace conflicting ZIPs outside QGIS; keep Git tags.")
         typer.echo(f"{artifact.path.name} SHA-256: {artifact.digest}")
         for warning in artifact.advisories:
             typer.echo(f"Advisory: {warning}", err=True)
@@ -154,7 +163,7 @@ def publish_plugin(
                         f"{key}: {text}", default=False
                     ),
                 )
-            return prepare_target(destination, checked)
+            return prepare_target(destination, checked, replace=replace)
 
         publish(targets, artifact, prepare, typer.echo)
 

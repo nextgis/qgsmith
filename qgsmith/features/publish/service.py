@@ -16,11 +16,13 @@ from .repka import prepare_repka
 from .source import verify_public
 
 
-def prepare_target(target: Target, artifact: Artifact) -> Callable[[], None]:
+def prepare_target(
+    target: Target, artifact: Artifact, *, replace: bool = False
+) -> Callable[[], None] | None:
     if target.provider == "repka":
-        return prepare_repka(target, artifact)
+        return prepare_repka(target, artifact, replace=replace)
     if target.provider in ("github", "gitlab"):
-        return prepare_forge(target, artifact)
+        return prepare_forge(target, artifact, replace=replace)
     raise RuntimeError(f"Unavailable provider: {target.provider}")
 
 

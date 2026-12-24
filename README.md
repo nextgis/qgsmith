@@ -277,9 +277,23 @@ approval or compatibility with other Python versions.
 
 `--dry-run` prints the SHA-256 and destinations offline. A real run asks for
 confirmation (`--yes` skips only this general prompt), checks all destinations, then sends the same
-ZIP in order. Existing QGIS versions are skipped when the public ZIP has the
-same SHA-256. A different or unavailable ZIP stops the batch before uploads.
-No existing version is overwritten. A failed operation stops the
+ZIP in order. For an existing release, qgsmith compares the same-name ZIP
+(the version download for QGIS) by SHA-256 and skips identical content.
+Missing, ambiguous or unreadable assets stop the batch before uploads.
+Different content requires explicit `--replace`, for example:
+
+```bash
+qgsmith publish -t github --replace dist/example-1.0.zip
+```
+
+Replacement never moves Git tags. QGIS conflicts always stop the batch.
+GitHub temporarily exposes a `pending-*.zip` asset, verifies it, renames the
+old asset to `previous-*.zip`, promotes the new file and removes the backup.
+Inspect both names after interruption. GitLab requires project uploads and
+the uploads download API (GitLab 17.4+); it updates the release link and
+leaves the old upload in place. External links are unsupported. Repka updates
+the release asset list through the SDK. GitHub, GitLab and Repka verify the
+resulting ZIP digest. A failed operation stops the
 batch; earlier uploads remain. Inspect remote state before retrying and select
 only missing destinations. Remote checks and writes are not atomic.
 
@@ -288,7 +302,7 @@ only missing destinations. Remote checks and writes are not atomic.
 - **GitLab**: authenticate `glab`. Use `group/project` on gitlab.com or include
   the host for self-managed instances. Both Git providers require a published
   tag. The default tag is `{version}`, the title is `v{version}`, and release
-  notes use the packaged changelog. The CLI verifies the release asset name.
+  notes use the packaged changelog.
 - **Repka**: configure `repka-sdk` credentials for the selected HTTPS server
   (default `https://rm.nextgis.com`). The QGIS repository and package must
   already exist. Set `package` if its name differs from `project.name`.

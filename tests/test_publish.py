@@ -92,6 +92,8 @@ def test_plan(tmp_path, artifact):
 )
 def test_forge(monkeypatch, provider, cli, artifact):
     import json
+    from dataclasses import replace
+    from hashlib import sha256
 
     from qgsmith.features.publish import forge
     from qgsmith.features.publish.plan import Target
@@ -99,7 +101,11 @@ def test_forge(monkeypatch, provider, cli, artifact):
     calls = []
     repo = "org/project" if cli == "gh" else "gitlab.com/org/project"
     target = Target("test", provider, repo, "v1", "Title")
-    assets = [{"name": "plugin.zip"}]
+    data = b"PK\x03\x04example"
+    artifact = replace(artifact, digest=sha256(data).hexdigest())
+    url = f"https://{repo}/uploads/{'a' * 32}/plugin.zip"
+    assets = [{"name": "plugin.zip", "url": url, "id": 1}]
+    monkeypatch.setattr(forge, "_bytes", lambda command: data)
 
     def run(command, **kwargs):
         calls.append(command)
@@ -119,9 +125,80 @@ def test_forge(monkeypatch, provider, cli, artifact):
     upload()
     assert calls[2][:4] == [cli, "release", "create", "v1"]
     assert ("--verify-tag" if cli == "gh" else "--no-update") in calls[2]
+    monkeypatch.setattr(forge, "_run", lambda command, **kw: run(command))
+    assert forge.prepare_forge(target, artifact, replace=True) is None
+    conflict = replace(artifact, digest="different")
+    with pytest.raises(RuntimeError, match="conflicting"):
+        forge.prepare_forge(target, conflict)
+
+
+@pytest.mark.parametrize("github", [True, False])
+@pytest.mark.parametrize("bad_upload", [True, False])
+def test_staged_replacement(
+    tmp_path, monkeypatch, artifact, github, bad_upload
+):
+    import json
+    from dataclasses import replace
+    from hashlib import sha256
+
+    from qgsmith.features.publish import forge
+    from qgsmith.features.publish.plan import Target
+
+    provider = "github" if github else "gitlab"
+    repo = "org/repo" if github else "gitlab.com/org/repo"
+    target = Target("test", provider, repo, "v1", "Title")
+    path = tmp_path / "plugin.zip"
+    payload = b"PK\x03\x04new"
+    path.write_bytes(payload)
+    artifact = replace(artifact, path=path, digest=sha256(payload).hexdigest())
+    old_url = f"https://{repo}/uploads/{'a' * 32}/plugin.zip"
+    assets = [{"name": path.name, "id": 1, "url": old_url}]
+    changes = []
+
+    def run(command, **kwargs):
+        if command[1:3] == ["release", "upload"]:
+            assets.append({"name": Path(command[4]).name, "id": 2})
+        elif "--form" in command:
+            return json.dumps({"url": f"/uploads/{'b' * 32}/plugin.zip"})
+        elif "-X" in command:
+            method = command[command.index("-X") + 1]
+            changes.append(method)
+            if method == "DELETE":
+                assets.pop(0)
+            else:
+                key, value = command[-1].split("=", 1)
+                assets[int(command[4].split("/")[-1]) - 1][key] = value
+        elif "releases/" in command[-1]:
+            return json.dumps(
+                {
+                    "tag_name": "v1",
+                    "assets": assets if github else {"links": assets},
+                }
+            )
+        return "ref"
+
+    def download(command):
+        if bad_upload or "/assets/1" in command[4] or "a" * 32 in command[4]:
+            return b"PK\x03\x04old"
+        return payload
+
+    monkeypatch.setattr(forge.shutil, "which", lambda cmd: cmd)
+    monkeypatch.setattr(forge, "_run", run)
+    monkeypatch.setattr(forge, "_bytes", download)
+    swap = forge.prepare_forge(target, artifact, replace=True)
+    assert not changes and len(assets) == 1
+    if bad_upload:
+        with pytest.raises(RuntimeError):
+            swap()
+        assert not changes
+    else:
+        swap()
+        assert changes == (["PATCH", "PATCH", "DELETE"] if github else ["PUT"])
 
 
 def test_repka(monkeypatch, artifact):
+    from dataclasses import replace
+    from hashlib import sha256
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
@@ -146,7 +223,10 @@ def test_repka(monkeypatch, artifact):
     client.packages.get.return_value = SimpleNamespace(repository_id=1)
     client.releases.list.return_value = []
     create = client.releases.create_from_paths
-    create.return_value.assets = [SimpleNamespace(name="plugin.zip")]
+    data = b"PK\x03\x04example"
+    artifact = replace(artifact, digest=sha256(data).hexdigest())
+    client.assets.download.return_value = data
+    create.return_value.assets = [SimpleNamespace(name="plugin.zip", id=1)]
     monkeypatch.setattr(sdk, "RepkaClient", lambda *a, **k: client)
     monkeypatch.setattr(
         sdk.config,
@@ -158,6 +238,24 @@ def test_repka(monkeypatch, artifact):
     upload()
     assert create.call_args.args[2].tags == ["1.0"]
     assert create.call_args.args[1] == [artifact.path]
+    old = SimpleNamespace(
+        id=12, name="1.0", tags=["1.0"], assets=create.return_value.assets
+    )
+    client.releases.list.return_value = [old]
+    client.releases.get.return_value = old
+    assert prepare_repka(target, artifact) is None
+    updated = b"PK\x03\x04new"
+    artifact = replace(artifact, digest=sha256(updated).hexdigest())
+    with pytest.raises(RuntimeError, match="conflicting"):
+        prepare_repka(target, artifact)
+    swap = prepare_repka(target, artifact, replace=True)
+    client.assets.upload.assert_not_called()
+    client.releases.update.return_value.assets = [
+        SimpleNamespace(name="plugin.zip", id=2)
+    ]
+    client.assets.download.return_value = updated
+    swap()
+    assert client.releases.update.call_args.args[0] == 12
 
 
 @pytest.mark.parametrize("final", [200, 404])
