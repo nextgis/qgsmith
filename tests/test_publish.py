@@ -71,3 +71,42 @@ def test_forge(monkeypatch, provider, cli, artifact):
     upload()
     assert calls[2][:4] == [cli, "release", "create", "v1"]
     assert ("--verify-tag" if cli == "gh" else "--no-update") in calls[2]
+
+
+def test_repka(monkeypatch, artifact):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from qgsmith.features.publish.plan import Target
+    from qgsmith.features.publish.repka import prepare_repka
+
+    sdk = pytest.importorskip("repka_sdk")
+    target = Target(
+        "test",
+        "repka",
+        "repo",
+        "1.0",
+        "title",
+        "https://rm.nextgis.com",
+        "plugin",
+    )
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.repositories.get.return_value = SimpleNamespace(
+        id=1, type=sdk.RepositoryType.QGIS
+    )
+    client.packages.get.return_value = SimpleNamespace(repository_id=1)
+    client.releases.list.return_value = []
+    create = client.releases.create_from_paths
+    create.return_value.assets = [SimpleNamespace(name="plugin.zip")]
+    monkeypatch.setattr(sdk, "RepkaClient", lambda *a, **k: client)
+    monkeypatch.setattr(
+        sdk.config,
+        "resolve_configuration",
+        lambda url: SimpleNamespace(username="user", password="test"),
+    )
+    upload = prepare_repka(target, artifact)
+    create.assert_not_called()
+    upload()
+    assert create.call_args.args[2].tags == ["1.0"]
+    assert create.call_args.args[1] == [artifact.path]

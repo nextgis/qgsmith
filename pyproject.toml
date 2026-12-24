@@ -22,6 +22,9 @@ qgsmith = "qgsmith.cli.app:main"
 check = [
     "bandit>=1.9.4,<2",
 ]
+repka = [
+    "repka-sdk>=1.1,<2",
+]
 
 [dependency-groups]
 dev = [

@@ -10,9 +10,12 @@ from qgsmith.project.context import ProjectContext
 
 from .forge import prepare_forge
 from .plan import Target
+from .repka import prepare_repka
 
 
 def prepare_target(target: Target, artifact: Artifact) -> Callable[[], None]:
+    if target.provider == "repka":
+        return prepare_repka(target, artifact)
     if target.provider in ("github", "gitlab"):
         return prepare_forge(target, artifact)
     raise RuntimeError(f"Unavailable provider: {target.provider}")
