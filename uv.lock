@@ -176,6 +176,7 @@ name = "qgsmith"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "packaging" },
     { name = "pyyaml" },
     { name = "tomlkit" },
     { name = "typer" },
@@ -189,6 +190,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "packaging", specifier = ">=26.3" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "tomlkit", specifier = ">=0.13" },
     { name = "typer", specifier = ">=0.12" },

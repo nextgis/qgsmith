@@ -18,16 +18,18 @@ def _write_pyproject(
         "[project]\n"
         f"name = {name!r}\n"
         f"version = {version!r}\n"
-        "description = 'A test plugin'\n"
+        "keywords = ['qgis', 'test']\n"
         "readme = 'README.md'\n"
         "license = { file = 'LICENSE' }\n"
         "authors = [{ name = 'Alice', email = 'alice@example.com' }]\n"
         "\n"
         "[tool.qgsmith]\n"
-        "qgis-min-version = '3.40'\n"
-        "qgis-max-version = '4.99'\n"
-        "category = 'Plugins'\n"
-        "tags = ['qgis', 'test']\n"
+        "display-name = 'my-plugin'\n"
+        "description = 'A test plugin'\n"
+        "about = 'Details'\n"
+        "requires-qgis = '>=3.40,<5'\n"
+        "category = 'Web'\n"
+        "\n"
         f"{extra}",
         encoding="utf-8",
     )
@@ -47,6 +49,7 @@ def _project(tmp_path: Path) -> ProjectContext:
         source_root=source,
         project_settings={
             "name": "my-plugin",
+            "keywords": ["qgis", "test"],
             "version": "0.1.0",
             "description": "A test plugin",
             "readme": "README.md",
@@ -54,10 +57,11 @@ def _project(tmp_path: Path) -> ProjectContext:
             "authors": [{"name": "Alice", "email": "alice@example.com"}],
         },
         qgsmith_settings={
-            "qgis-min-version": "3.40",
-            "qgis-max-version": "4.99",
-            "category": "Plugins",
-            "tags": ["qgis", "test"],
+            "display-name": "my-plugin",
+            "description": "A test plugin",
+            "about": "Details",
+            "requires-qgis": ">=3.40,<5",
+            "category": "Web",
         },
     )
 
@@ -74,7 +78,7 @@ def test_metadata_contains_required_fields(tmp_path: Path) -> None:
     assert "email=alice@example.com" in text
     assert "qgisMinimumVersion=3.40" in text
     assert "qgisMaximumVersion=4.99" in text
-    assert "category=Plugins" in text
+    assert "category=Web" in text
     assert "tags=qgis, test" in text
 
 
@@ -102,7 +106,7 @@ def test_metadata_rejects_missing_qgis_min_version(tmp_path: Path) -> None:
         qgsmith_settings={},
     )
 
-    with pytest.raises(MetadataError, match="qgis-min-version"):
+    with pytest.raises(MetadataError, match="requires-qgis"):
         MetadataRenderer().render(broken)
 
 
@@ -219,8 +223,11 @@ def test_build_excludes_tests_for_root_layout(tmp_path: Path) -> None:
         "authors = [{ name = 'Alice', email = 'alice@example.com' }]\n"
         "\n"
         "[tool.qgsmith]\n"
-        "qgis-min-version = '3.40'\n"
-        "category = 'Plugins'\n"
+        "display-name = 'my-plugin'\n"
+        "description = 'A test plugin'\n"
+        "about = 'Details'\n"
+        "requires-qgis = '>=3.40,<5'\n"
+        "category = 'Web'\n"
         "exclude-files = ['tests/**']\n",
         encoding="utf-8",
     )
@@ -230,13 +237,17 @@ def test_build_excludes_tests_for_root_layout(tmp_path: Path) -> None:
         source_root=root,
         project_settings={
             "name": "my-plugin",
+            "keywords": ["qgis", "test"],
             "version": "0.1.0",
             "description": "A test plugin",
             "authors": [{"name": "Alice", "email": "alice@example.com"}],
         },
         qgsmith_settings={
-            "qgis-min-version": "3.40",
-            "category": "Plugins",
+            "display-name": "my-plugin",
+            "description": "A test plugin",
+            "about": "Details",
+            "requires-qgis": ">=3.40,<5",
+            "category": "Web",
             "exclude-files": ["tests/**"],
         },
     )

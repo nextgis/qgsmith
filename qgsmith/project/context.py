@@ -23,7 +23,10 @@ class ProjectContext:
 
     @property
     def workspace_source_path(self) -> str:
-        if self.source_root == self.root and (self.root / "__init__.py").is_file():
+        if (
+            self.source_root == self.root
+            and (self.root / "__init__.py").is_file()
+        ):
             return "${workspaceFolder}/.."
         if self.source_root.is_relative_to(self.root / "src"):
             return "${workspaceFolder}/src"
@@ -69,15 +72,17 @@ class ProjectLocator:
             name=name,
             source_root=source_root,
             project_settings=dict(project),
-            qgsmith_settings=dict(qgsmith) if isinstance(qgsmith, dict) else {},
+            qgsmith_settings=dict(qgsmith)
+            if isinstance(qgsmith, dict)
+            else {},
         )
 
     @staticmethod
     def _source_root(project_root: Path, project_name: str) -> Path:
         for candidate in (
             project_root / "src" / project_name,
-            project_root / "src",
             project_root / project_name,
+            project_root / "src",
         ):
             if candidate.is_dir():
                 return candidate

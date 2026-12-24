@@ -18,15 +18,17 @@ def _project(tmp_path: Path) -> ProjectContext:
         "[project]\n"
         "name = 'my-plugin'\n"
         "version = '0.1.0'\n"
-        "description = 'A test plugin'\n"
+        "keywords = ['qgis', 'test']\n"
         "readme = 'README.md'\n"
         "license = { file = 'LICENSE' }\n"
         "authors = [{ name = 'Alice', email = 'alice@example.com' }]\n"
         "\n"
         "[tool.qgsmith]\n"
-        "qgis-min-version = '3.40'\n"
-        "qgis-max-version = '4.99'\n"
-        "category = 'Plugins'\n",
+        "display-name = 'my-plugin'\n"
+        "description = 'A test plugin'\n"
+        "about = 'Details'\n"
+        "requires-qgis = '>=3.40,<5'\n"
+        "category = 'Web'\n",
         encoding="utf-8",
     )
     (root / "README.md").write_text("# readme\n", encoding="utf-8")
@@ -41,6 +43,7 @@ def _project(tmp_path: Path) -> ProjectContext:
         source_root=source,
         project_settings={
             "name": "my-plugin",
+            "keywords": ["qgis", "test"],
             "version": "0.1.0",
             "description": "A test plugin",
             "readme": "README.md",
@@ -48,9 +51,11 @@ def _project(tmp_path: Path) -> ProjectContext:
             "authors": [{"name": "Alice", "email": "alice@example.com"}],
         },
         qgsmith_settings={
-            "qgis-min-version": "3.40",
-            "qgis-max-version": "4.99",
-            "category": "Plugins",
+            "display-name": "my-plugin",
+            "description": "A test plugin",
+            "about": "Details",
+            "requires-qgis": ">=3.40,<5",
+            "category": "Web",
         },
     )
 
@@ -135,6 +140,7 @@ def test_pack_requires_version(tmp_path: Path) -> None:
         source_root=project.source_root,
         project_settings={
             "name": "my-plugin",
+            "keywords": ["qgis", "test"],
             "description": "A test plugin",
             "authors": [{"name": "Alice", "email": "alice@example.com"}],
         },

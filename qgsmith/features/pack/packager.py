@@ -4,7 +4,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from qgsmith.features.build_cmd.builder import PluginBuilder
+from qgsmith.features.build_cmd.builder import BuildResult, PluginBuilder
 from qgsmith.project.context import ProjectContext
 
 
@@ -54,9 +54,7 @@ class PluginPackager:
             output_directory / f"{self._project.name}-{version}.zip"
         )
         staging_directory = output_directory / f".{self._project.name}-build"
-        self._write_staging(
-            staging_directory, build.mapping, build.metadata
-        )
+        self._write_staging(staging_directory, build)
         self._write_archive(archive_path, staging_directory)
         if not options.keep_build:
             self._remove_staging(staging_directory)
@@ -65,20 +63,23 @@ class PluginPackager:
     def _write_staging(
         self,
         staging: Path,
-        mapping: dict[Path, Path],
-        metadata: str,
+        build: BuildResult,
     ) -> None:
         self._remove_staging(staging)
         staging.mkdir(parents=True)
-        for source, relative in mapping.items():
+        for source, relative in build.mapping.items():
             if relative.name == "metadata.txt":
                 continue
             destination = staging / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(source.read_bytes())
+        for relative, content in build.resources.items():
+            destination = staging / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(content, encoding="utf-8")
         metadata_path = staging / self._project.name / "metadata.txt"
         metadata_path.parent.mkdir(parents=True, exist_ok=True)
-        metadata_path.write_text(metadata, encoding="utf-8")
+        metadata_path.write_text(build.metadata, encoding="utf-8")
 
     @staticmethod
     def _write_archive(archive_path: Path, staging: Path) -> None:

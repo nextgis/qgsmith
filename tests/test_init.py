@@ -41,8 +41,7 @@ def test_pyproject_contains_project_and_qgsmith_sections(
 
     assert data["project"]["name"] == "my-plugin"
     assert data["project"]["version"] == "0.1.0"
-    assert data["tool"]["qgsmith"]["qgis-min-version"] == "3.40"
-    assert data["tool"]["qgsmith"]["qgis-max-version"] == "4.99"
+    assert data["tool"]["qgsmith"]["requires-qgis"] == ">=3.40,<=4.99"
     assert data["tool"]["hatch"]["build"]["targets"]["wheel"][
         "packages"
     ] == ["src/my_plugin"]

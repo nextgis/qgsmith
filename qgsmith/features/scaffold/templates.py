@@ -18,7 +18,6 @@ build-backend = "hatchling.build"
 [project]
 name = "$project_name"
 version = "0.1.0"
-description = "QGIS plugin $project_name"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -29,10 +28,10 @@ dependencies = []
 dev = ["pytest", "ruff", "pre-commit"]
 
 [tool.qgsmith]
-qgis-min-version = "$qgis_min_version"
-qgis-max-version = "$qgis_max_version"
-category = "Plugins"
-tags = []
+display-name = "$project_name"
+description = "QGIS plugin $project_name"
+about = "TODO: Describe the plugin's main features."
+requires-qgis = ">=$qgis_min_version,<=$qgis_max_version"
 exclude-files = [
     "tests/**",
     ".venv/**",

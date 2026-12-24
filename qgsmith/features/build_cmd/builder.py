@@ -1,6 +1,7 @@
 """Build a QGIS plugin into a mapping of source files to plugin paths."""
 
 import fnmatch
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +20,7 @@ class BuildResult:
 
     mapping: dict[Path, Path]
     metadata: str
+    resources: dict[Path, str]
 
 
 class PluginBuilder:
@@ -36,12 +38,53 @@ class PluginBuilder:
 
     def build(self) -> BuildResult:
         """Return the plugin mapping and rendered ``metadata.txt``."""
+        metadata = self._metadata.render(self._project)
         self._compile_translations()
         mapping = self._create_mapping()
-        metadata = self._metadata.render(self._project)
+        if icon := self._project.qgsmith_settings.get("icon"):
+            source = self._project.source_root / icon
+            mapping[source.absolute()] = Path(self._project.name) / icon
         plugin_path = Path(self._project.name) / "metadata.txt"
         mapping[self._metadata_path()] = plugin_path
-        return BuildResult(mapping=mapping, metadata=metadata)
+        resources = self._compile_resources()
+        mapping = {k: v for k, v in mapping.items() if v not in resources}
+        return BuildResult(mapping, metadata, resources)
+
+    def _compile_resources(self) -> dict[Path, str]:
+        settings = self._project.qgsmith_settings.get("resources", {})
+        if not isinstance(settings, dict):
+            raise BuildError("resources must be a table")
+        patterns = settings.get("qrc-files", [])
+        if not isinstance(patterns, list) or not all(
+            isinstance(pattern, str) and pattern for pattern in patterns
+        ):
+            raise BuildError("resources.qrc-files must be a list of paths")
+        prefix = settings.get("target-prefix", "")
+        suffix = settings.get("target-suffix", "")
+        modules = {}
+        for pattern in patterns:
+            paths = sorted(self._project.root.glob(pattern))
+            if not paths:
+                raise BuildError(f"No resource file matches {pattern}")
+            for path in paths:
+                relative = path.relative_to(self._project.source_root)
+                name = f"{prefix}{path.stem}{suffix}.py"
+                target = Path(self._project.name) / relative.with_name(name)
+                modules[target] = self._resource_module(path)
+        return modules
+
+    def _resource_module(self, path: Path) -> str:
+        command = ["rcc", "-g", "python", "--compress-algo", "zlib", str(path)]
+        code = self._run(command, "rcc")
+        code, count = re.subn(
+            r"^from (?:PySide[26]|PyQt[56]) import QtCore$",
+            "from qgis.PyQt import QtCore",
+            code,
+            flags=re.MULTILINE,
+        )
+        if count != 1:
+            raise BuildError(f"Unexpected rcc Python output for {path}")
+        return code
 
     def _create_mapping(self) -> dict[Path, Path]:
         result: dict[Path, Path] = {}
@@ -52,7 +95,6 @@ class PluginBuilder:
         return result
 
     def _create_sources_mapping(self) -> dict[Path, Path]:
-        project_root = self._project.root
         source_root = self._project.source_root
         excluded = self._exclude_paths()
         plugin_root = Path(self._project.name)
@@ -66,19 +108,28 @@ class PluginBuilder:
         settings = self._project.qgsmith_settings.get("package-data")
         if not isinstance(settings, dict):
             return {}
-        source_root = self._project.root / "src"
         plugin_root = Path(self._project.name)
         result: dict[Path, Path] = {}
         for package, patterns in settings.items():
             if not isinstance(package, str) or not isinstance(patterns, list):
                 continue
-            package_path = source_root / package.replace(".", "/")
+            base, package_path = self._package_paths(package)
             for pattern in patterns:
                 for path in package_path.rglob(str(pattern)):
-                    result[path.absolute()] = plugin_root / path.relative_to(
-                        source_root
-                    )
+                    if path.is_file():
+                        target = plugin_root / path.relative_to(base)
+                        result[path.absolute()] = target
         return result
+
+    def _package_paths(self, package: str) -> tuple[Path, Path]:
+        root = self._project.source_root
+        parts = package.split(".")
+        if parts[0] == root.name:
+            # A distinct Python package keeps its name inside the plugin.
+            if root.name != self._project.name:
+                return root.parent, root.joinpath(*parts[1:])
+            parts = parts[1:]
+        return root, root.joinpath(*parts)
 
     def _create_readme_mapping(self) -> dict[Path, Path]:
         readme = self._project.project_settings.get("readme")
@@ -107,14 +158,17 @@ class PluginBuilder:
         if not license_path.is_file():
             return {}
         return {
-            license_path.absolute(): Path(self._project.name) / license_path.name
+            license_path.absolute(): Path(self._project.name)
+            / license_path.name
         }
 
     def _exclude_paths(self) -> set[Path]:
         patterns = self._project.qgsmith_settings.get("exclude-files", [])
         if not isinstance(patterns, list):
             return set()
-        patterns = [pattern for pattern in patterns if isinstance(pattern, str)]
+        patterns = [
+            pattern for pattern in patterns if isinstance(pattern, str)
+        ]
         excluded: set[Path] = set()
         for path in self._project.root.rglob("*"):
             relative = path.relative_to(self._project.root).as_posix()
@@ -153,14 +207,14 @@ class PluginBuilder:
         self._run(command, "lrelease")
 
     @staticmethod
-    def _run(command: list[str], tool: str) -> None:
+    def _run(command: list[str], tool: str) -> str:
         try:
-            subprocess.run(
+            return subprocess.run(
                 command,
                 check=True,
                 capture_output=True,
                 text=True,
-            )
+            ).stdout
         except FileNotFoundError as error:
             raise BuildError(
                 f"{tool} is not available on PATH; install Qt tools or "
@@ -168,5 +222,6 @@ class PluginBuilder:
             ) from error
         except subprocess.CalledProcessError as error:
             raise BuildError(
-                f"{tool} failed: {error.stderr.strip() or error.stdout.strip()}"
+                f"{tool} failed: "
+                f"{error.stderr.strip() or error.stdout.strip()}"
             ) from error

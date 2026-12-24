@@ -1,8 +1,12 @@
-import os
 from pathlib import Path
 
 import pytest
 
+from qgsmith.features.config.configuration import (
+    Configuration,
+    ConfigurationCache,
+    QgisTarget,
+)
 from qgsmith.features.install.installer import (
     InstallError,
     InstallOptions,
@@ -13,14 +17,11 @@ from qgsmith.features.install.profiles import (
     ProfileResolver,
     QgisDistribution,
 )
-from qgsmith.project.context import ProjectContext
-
-from qgsmith.features.config.configuration import (
-    Configuration,
-    ConfigurationCache,
-    QgisTarget,
+from qgsmith.features.qgis.models import (
+    QgisCommand,
+    QgisEnvironment,
 )
-from qgsmith.features.qgis.models import QgisCommand, QgisEnvironment, QgisEnvironmentType
+from qgsmith.project.context import ProjectContext
 
 
 def _project(tmp_path: Path) -> ProjectContext:
@@ -29,15 +30,17 @@ def _project(tmp_path: Path) -> ProjectContext:
         "[project]\n"
         "name = 'my-plugin'\n"
         "version = '0.1.0'\n"
-        "description = 'A test plugin'\n"
+        "keywords = ['qgis', 'test']\n"
         "readme = 'README.md'\n"
         "license = { file = 'LICENSE' }\n"
         "authors = [{ name = 'Alice', email = 'alice@example.com' }]\n"
         "\n"
         "[tool.qgsmith]\n"
-        "qgis-min-version = '3.40'\n"
-        "qgis-max-version = '4.99'\n"
-        "category = 'Plugins'\n",
+        "display-name = 'my-plugin'\n"
+        "description = 'A test plugin'\n"
+        "about = 'Details'\n"
+        "requires-qgis = '>=3.40,<5'\n"
+        "category = 'Web'\n",
         encoding="utf-8",
     )
     (tmp_path / "README.md").write_text("# readme\n", encoding="utf-8")
@@ -52,6 +55,7 @@ def _project(tmp_path: Path) -> ProjectContext:
         source_root=source,
         project_settings={
             "name": "my-plugin",
+            "keywords": ["qgis", "test"],
             "version": "0.1.0",
             "description": "A test plugin",
             "readme": "README.md",
@@ -59,9 +63,11 @@ def _project(tmp_path: Path) -> ProjectContext:
             "authors": [{"name": "Alice", "email": "alice@example.com"}],
         },
         qgsmith_settings={
-            "qgis-min-version": "3.40",
-            "qgis-max-version": "4.99",
-            "category": "Plugins",
+            "display-name": "my-plugin",
+            "description": "A test plugin",
+            "about": "Details",
+            "requires-qgis": ">=3.40,<5",
+            "category": "Web",
         },
     )
 
@@ -167,10 +173,14 @@ def test_install_force_overwrites_existing(tmp_path: Path) -> None:
     assert (target / "my-plugin" / "__init__.py").is_file()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks only")
 def test_install_editable_creates_symlinks(tmp_path: Path) -> None:
     project = _project(tmp_path / "src")
     target = tmp_path / "out"
+
+    try:
+        (tmp_path / "probe").symlink_to(project.source_root / "__init__.py")
+    except OSError as error:
+        pytest.skip(f"File symlinks unavailable: {error}")
 
     PluginInstaller(project).install(
         InstallOptions(output=target, editable=True, interactive=False)
@@ -181,6 +191,39 @@ def test_install_editable_creates_symlinks(tmp_path: Path) -> None:
     assert plugin_init.resolve() == (
         project.source_root / "__init__.py"
     ).resolve()
+
+    source = project.source_root / "__init__.py"
+    source.write_bytes(b"updated")
+    assert plugin_init.read_bytes() == b"updated"
+    PluginInstaller(project).install(
+        InstallOptions(output=target, editable=True, force=True)
+    )
+    assert plugin_init.is_symlink()
+    assert source.read_bytes() == b"updated"
+
+
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_link_failure_preserves_installation(tmp_path, monkeypatch, fail_at):
+    project = _project(tmp_path / "src")
+    target = tmp_path / "out"
+    existing = target / project.name
+    existing.mkdir(parents=True)
+    (existing / "old.py").write_bytes(b"old")
+    attempts = []
+
+    def link(path, source):
+        attempts.append(path)
+        if len(attempts) == fail_at:
+            raise PermissionError("denied")
+        path.touch()
+
+    monkeypatch.setattr(Path, "symlink_to", link)
+    options = InstallOptions(output=target, editable=True, force=True)
+    with pytest.raises(InstallError, match="symlink.*--editable"):
+        PluginInstaller(project).install(options)
+    assert len(attempts) == fail_at
+    assert list(target.iterdir()) == [existing]
+    assert (existing / "old.py").read_bytes() == b"old"
 
 
 def test_uninstall_removes_plugin_directory(tmp_path: Path) -> None:

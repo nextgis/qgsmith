@@ -65,9 +65,54 @@ Create a minimal QGIS plugin skeleton:
     cd my-plugin
 ```
 
-The generated `pyproject.toml` holds QGIS metadata under `[tool.qgsmith]`
-(`qgis-min-version`, `qgis-max-version`, `category`, `tags`). `metadata.txt`
-is generated at install/pack time, not stored in the repository.
+`qgsmith pack` and `qgsmith install` generate `metadata.txt` from the project
+version, authors, keywords and URLs plus this plugin configuration:
+
+```toml
+[tool.qgsmith]
+display-name = "Map Browser"
+description = "Find basemaps."
+about = "Browse maps and choose a basemap for your project."
+requires-qgis = ">=3.32,<5"
+category = "Web"
+has-processing-provider = true
+has-server-interface = false
+icon = "assets/icon.svg"
+requires-plugins = ["Example Plugin==1.2"]
+
+[tool.qgsmith.locales.ru]
+description = "Поиск подложек."
+
+[tool.qgsmith.urls.ru]
+Homepage = "https://example.org/ru/"
+
+[tool.qgsmith.translations.metadata-files]
+de = "translations/de.ts"
+fr = "translations/fr.xlf"
+```
+
+The first four keys are required. The documented categories are `Raster`, `Vector`,
+`Database`, `Mesh` and `Web`. Other names are preserved with a warning.
+To suppress it, set `ignore = ["unknown-category"]` under
+`[tool.qgsmith.checks]`. The icon is relative to the Python package and is
+included automatically. `about` and `changelog` accept text or `{ file = "..." }`
+relative to the project. `requires-qgis` takes a minimum `>=X.Y[.Z]` and an
+optional `<` or `<=` upper bound. Without a maximum, the range ends at X.99.
+Each segment is 0–99. Plugin dependencies use display names, optionally with
+`==version`. Project and dependency versions follow PEP 440.
+
+Metadata translations use TS or Qt-compatible XLIFF (`.xlf`, `.xliff`, via
+`lconvert` on PATH). Preserve the context `<project.name>.metadata`, the
+original source string and the disambiguation comment containing the field
+key, e.g. `description`. File paths are project-relative. Inline values take
+precedence. Configure localized links (Homepage, Repository, Issues) in the
+`[tool.qgsmith.urls.<locale>]` table. They are excluded from translation catalogs.
+Plugins can read them with `qgis.utils.pluginMetadata` using the localized key.
+
+`install --editable` creates file symlinks after testing support in the
+selected destination. On Windows this may require Developer Mode or symlink
+privileges. Changes to linked files are visible on reload. Reinstall with
+`--editable --force` to refresh generated files or add and remove links.
 
 Pass `--with-tests` to also scaffold `tests/` with a pytest smoke test.
 
