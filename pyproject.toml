@@ -18,6 +18,11 @@ dependencies = [
 [project.scripts]
 qgsmith = "qgsmith.cli.app:main"
 
+[project.optional-dependencies]
+check = [
+    "bandit>=1.9.4,<2",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8.0",

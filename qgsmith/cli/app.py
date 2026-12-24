@@ -38,6 +38,7 @@ from qgsmith.features.install.installer import (
 )
 from qgsmith.features.install.profiles import QgisDistribution
 from qgsmith.features.pack.packager import PackOptions, PluginPackager
+from qgsmith.features.check import check
 
 _CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
 
@@ -58,6 +59,15 @@ config_app = typer.Typer(
 )
 app.add_typer(qgis_app, name="qgis")
 app.add_typer(config_app, name="config")
+
+
+@app.command("check")
+def check_plugin(
+    archive: Path | None = typer.Argument(None, help="Plugin ZIP. Omit to build from the current project."),
+) -> None:
+    """Check ZIP layout, metadata, Python syntax and Bandit findings."""
+    artifact = check(ProjectLocator().discover(), archive)
+    typer.echo(f"Checked {artifact.path} (SHA-256: {artifact.digest})")
 
 @app.command("create")
 def create_project(
