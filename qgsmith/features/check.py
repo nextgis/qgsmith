@@ -14,6 +14,7 @@ from zipfile import BadZipFile, ZipFile, ZipInfo
 
 from qgsmith.features.build_cmd.versions import plugin_version
 from qgsmith.features.pack.packager import PluginPackager
+from qgsmith.features.scanning import scan_secrets, style_report
 from qgsmith.project.context import ProjectContext
 
 
@@ -25,6 +26,7 @@ class Artifact:
     digest: str
     notes: str
     experimental: bool
+    advisories: tuple[str, ...] = ()
 
 
 def _unpack(archive: ZipFile, root: Path, package: str) -> None:
@@ -134,6 +136,8 @@ def check(project: ProjectContext, archive: Path | None = None) -> Artifact:
         if fields["version"] != version:
             raise ValueError("Plugin version differs from pyproject.toml")
         _bandit(root)
+        scan_secrets(root)
+        style = style_report(root)
     return Artifact(
         path,
         project.name,
@@ -141,4 +145,5 @@ def check(project: ProjectContext, archive: Path | None = None) -> Artifact:
         digest,
         fields.get("changelog", ""),
         fields.getboolean("experimental", False),
+        (f"Flake8: {style}",) if style else (),
     )

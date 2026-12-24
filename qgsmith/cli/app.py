@@ -33,7 +33,14 @@ from qgsmith.features.install.installer import (
 from qgsmith.features.install.profiles import QgisDistribution
 from qgsmith.features.pack.packager import PackOptions, PluginPackager
 from qgsmith.features.publish.plan import plan
-from qgsmith.features.publish.service import prepare_target, publish, snapshot
+from qgsmith.features.publish.policy import CHECKLIST
+from qgsmith.features.publish.service import (
+    prepare_submission,
+    prepare_target,
+    publish,
+    review_qgis,
+    snapshot,
+)
 from qgsmith.features.qgis.discovery.providers import (
     QgisDiscoveryProviderFactory,
 )
@@ -75,9 +82,24 @@ Archive = Annotated[
 @app.command("check")
 def check_plugin(
     archive: Archive = None,
+    qgis: bool = typer.Option(
+        False,
+        "--qgis",
+        help="Check the QGIS policy, public links and Git sources.",
+    ),
+    offline: bool = typer.Option(
+        False, "--offline", help="Skip public checks with --qgis."
+    ),
 ) -> None:
-    """Check ZIP layout, metadata, Python syntax and Bandit findings."""
-    artifact = check(ProjectLocator().discover(), archive)
+    """Check ZIP layout, metadata, Python syntax, Bandit and secrets."""
+    project = ProjectLocator().discover()
+    artifact = check(project, archive)
+    for warning in artifact.advisories:
+        typer.echo(f"Advisory: {warning}", err=True)
+    if qgis:
+        review_qgis(project, artifact, typer.echo, online=not offline)
+        for key, question in CHECKLIST.items():
+            typer.echo(f"[ ] {key}: {question}")
     typer.echo(f"Checked {artifact.path} (SHA-256: {artifact.digest})")
 
 
@@ -109,18 +131,39 @@ def publish_plugin(
     with snapshot(project, archive) as artifact:
         targets = plan(project, artifact, target or [], all_targets)
         typer.echo(f"{artifact.path.name} SHA-256: {artifact.digest}")
+        for warning in artifact.advisories:
+            typer.echo(f"Advisory: {warning}", err=True)
         for item in targets:
             typer.echo(item.describe())
         if dry_run:
+            if any(item.provider == "qgis" for item in targets):
+                review_qgis(project, artifact, typer.echo, online=False)
+                for key, question in CHECKLIST.items():
+                    typer.echo(f"[ ] {key}: {question}")
             return
         if not yes:
             typer.confirm("Publish this ZIP?", abort=True)
-        publish(targets, artifact, prepare_target, typer.echo)
+
+        def prepare(destination, checked):
+            if destination.provider == "qgis":
+                return prepare_submission(
+                    project,
+                    checked,
+                    typer.echo,
+                    lambda key, text: typer.confirm(
+                        f"{key}: {text}", default=False
+                    ),
+                )
+            return prepare_target(destination, checked)
+
+        publish(targets, artifact, prepare, typer.echo)
 
 
 @app.command("create")
 def create_project(
-    path: Path = typer.Argument(Path("."), help="Directory to create."),
+    path: Annotated[Path, typer.Argument(help="Directory to create.")] = Path(
+        "."
+    ),
     name: str | None = typer.Option(None, "--name"),
     qgis_min: str = typer.Option("3.40", "--qgis-min-version"),
     qgis_max: str = typer.Option("4.99", "--qgis-max-version"),
@@ -176,9 +219,7 @@ def create_project(
             progress=typer.echo if verbose else None,
         )
     except InitError as error:
-        typer.echo(
-            f"Scaffold created, but init failed: {error}", err=True
-        )
+        typer.echo(f"Scaffold created, but init failed: {error}", err=True)
         typer.echo("Run `qgsmith init` later to finish preparation.")
         return
     typer.echo(f"Configured QGIS target: {configuration.active}")
@@ -222,9 +263,10 @@ def install_plugin(
         "--qgis",
         help="QGIS distribution (default: active target from configure.json).",
     ),
-    output: Path | None = typer.Option(
-        None, "--output", "-o", help="Install into this directory."
-    ),
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Install into this directory."),
+    ] = None,
     editable: bool = typer.Option(
         False, "--editable", help="Link files to the source tree."
     ),
@@ -265,9 +307,10 @@ def uninstall_plugin(
         "--qgis",
         help="QGIS distribution (default: active target from configure.json).",
     ),
-    output: Path | None = typer.Option(
-        None, "--output", "-o", help="Remove from this directory."
-    ),
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Remove from this directory."),
+    ] = None,
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Do not ask for confirmation."
     ),
@@ -295,9 +338,12 @@ def uninstall_plugin(
 
 @app.command("pack")
 def pack_plugin(
-    output: Path | None = typer.Option(
-        None, "--output", "-o", help="Output directory (default: dist/)."
-    ),
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output", "-o", help="Output directory (default: dist/)."
+        ),
+    ] = None,
     keep_build: bool = typer.Option(
         False, "--keep-build", help="Keep the staging directory for debugging."
     ),
@@ -308,6 +354,7 @@ def pack_plugin(
         PackOptions(output=output, keep_build=keep_build)
     )
     typer.echo(str(archive))
+
 
 @qgis_app.command("detect")
 def detect_qgis(
@@ -327,9 +374,7 @@ def detect_qgis(
         for line in report.lines():
             typer.echo(line)
     if not report.environments:
-        typer.echo(
-            f"No usable QGIS runtime found. Updated: {cache.path}"
-        )
+        typer.echo(f"No usable QGIS runtime found. Updated: {cache.path}")
         if not verbose and report.failures:
             typer.echo(
                 f"Run `qgsmith qgis detect -v` to see {len(report.failures)} "

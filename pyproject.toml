@@ -21,6 +21,8 @@ qgsmith = "qgsmith.cli.app:main"
 [project.optional-dependencies]
 check = [
     "bandit>=1.9.4,<2",
+    "detect-secrets>=1.5,<2",
+    "flake8>=7.4,<8",
 ]
 repka = [
     "repka-sdk>=1.1,<2",

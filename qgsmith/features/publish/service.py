@@ -10,18 +10,56 @@ from qgsmith.project.context import ProjectContext
 
 from .forge import prepare_forge
 from .plan import Target
+from .policy import CHECKLIST, inspect_archive
 from .qgis import prepare_qgis
 from .repka import prepare_repka
+from .source import verify_public
 
 
 def prepare_target(target: Target, artifact: Artifact) -> Callable[[], None]:
-    if target.provider == "qgis":
-        return prepare_qgis(artifact)
     if target.provider == "repka":
         return prepare_repka(target, artifact)
     if target.provider in ("github", "gitlab"):
         return prepare_forge(target, artifact)
     raise RuntimeError(f"Unavailable provider: {target.provider}")
+
+
+def review_qgis(
+    project: ProjectContext,
+    artifact: Artifact,
+    report: Callable[[str], None],
+    *,
+    online: bool,
+) -> None:
+    review = inspect_archive(artifact)
+    report(f"Description: {review.description}")
+    report(f"Contact: {review.email}")
+    for key, url in review.links.items():
+        report(f"{key}: {url}")
+    for warning in review.warnings:
+        report(f"Advisory: {warning}")
+    if online:
+        revision = verify_public(project, artifact, review)
+        report(f"Public Git revision: {revision}")
+    else:
+        report("Offline: public links and repository not verified")
+    report(
+        "Review GPL compatibility, third-party licenses and dependency "
+        "instructions in About."
+    )
+
+
+def prepare_submission(
+    project: ProjectContext,
+    artifact: Artifact,
+    report: Callable[[str], None],
+    confirm: Callable[[str, str], bool],
+) -> Callable[[], None]:
+    review_qgis(project, artifact, report, online=True)
+    for key, question in CHECKLIST.items():
+        if not confirm(key, question):
+            raise RuntimeError(f"QGIS checklist not confirmed: {key}")
+    return prepare_qgis(artifact)
 
 
 @contextmanager
@@ -48,11 +86,20 @@ def publish(
     uploads = [(target, prepare(target, artifact)) for target in targets]
     for target, upload in uploads:
         report(f"Publishing to {target.name}")
-        try:
-            upload()
-        except Exception as exc:
-            raise RuntimeError(
-                f"{target.name}: publication not confirmed; "
-                "inspect the destination before retrying"
-            ) from exc
-        report(f"Published to {target.name}")
+        _upload(target, upload)
+        if target.provider == "qgis":
+            report(
+                f"Submitted to {target.name}; check validation and approval"
+            )
+        else:
+            report(f"Published to {target.name}")
+
+
+def _upload(target: Target, upload: Callable[[], None]) -> None:
+    try:
+        upload()
+    except Exception as exc:
+        raise RuntimeError(
+            f"{target.name}: publication not confirmed; "
+            "inspect the destination before retrying"
+        ) from exc

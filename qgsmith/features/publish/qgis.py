@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Callable
+from hashlib import sha256
 from http.client import HTTPException, HTTPSConnection
 from urllib.parse import quote
 from uuid import uuid4
@@ -38,6 +39,9 @@ def prepare_qgis(artifact: Artifact) -> Callable[[], None]:
         )
 
     def upload() -> None:
+        payload = artifact.path.read_bytes()
+        if sha256(payload).hexdigest() != artifact.digest:
+            raise RuntimeError("Archive changed after review")
         boundary = uuid4().hex
         fields = (
             (
@@ -54,11 +58,7 @@ def prepare_qgis(artifact: Artifact) -> Callable[[], None]:
             f'filename="{artifact.package}-{artifact.version}.zip"\r\n'
             "Content-Type: application/zip\r\n\r\n"
         )
-        body = (
-            prefix.encode()
-            + artifact.path.read_bytes()
-            + f"\r\n--{boundary}--\r\n".encode()
-        )
+        body = prefix.encode() + payload + f"\r\n--{boundary}--\r\n".encode()
         status = _request(
             f"/plugins/api/{artifact.package}/version/add/",
             body,

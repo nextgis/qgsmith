@@ -116,6 +116,7 @@ def test_repka(monkeypatch, artifact):
 @pytest.mark.parametrize("final", [200, 404])
 def test_qgis_submission(tmp_path, artifact, monkeypatch, final):
     from dataclasses import replace
+    from hashlib import sha256
     from unittest.mock import Mock
 
     from qgsmith.features.publish import qgis
@@ -125,7 +126,11 @@ def test_qgis_submission(tmp_path, artifact, monkeypatch, final):
     request = Mock(side_effect=[200, 404, 302, final])
     monkeypatch.setattr(qgis, "_request", request)
     monkeypatch.setenv("QGIS_PLUGIN_TOKEN", "test")
-    upload = qgis.prepare_qgis(replace(artifact, path=path))
+    upload = qgis.prepare_qgis(
+        replace(
+            artifact, path=path, digest=sha256(path.read_bytes()).hexdigest()
+        )
+    )
     assert request.call_count == 2
     if final == 404:
         with pytest.raises(RuntimeError, match="not confirmed"):
@@ -150,7 +155,9 @@ def test_offline_cli(tmp_path, monkeypatch):
     (project.source_root / "plugin.py").write_text("value = 1")
     path = PluginPackager(project).pack()
     with (project.root / "pyproject.toml").open("a") as config:
-        config.write('\n[tool.qgsmith.publish.official]\nprovider="qgis"\n')
+        config.write(
+            '\n[tool.qgsmith.publish.official]\nprovider="github"\nrepository="owner/project"\n'
+        )
     monkeypatch.chdir(project.root)
     monkeypatch.delenv("QGIS_PLUGIN_TOKEN", raising=False)
     runner = CliRunner()
@@ -159,7 +166,7 @@ def test_offline_cli(tmp_path, monkeypatch):
         result = runner.invoke(app, [*action, str(path)])
         assert result.exit_code == 0, result.exception
         assert "SHA-256" in result.output
-    assert "plugins.qgis.org" in result.output
+    assert "owner/project" in result.output
 
 
 def test_partial_failure_stops_batch(tmp_path, artifact):

@@ -232,7 +232,8 @@ It sets the Python interpreter to the QGIS-associated Python executable, adds QG
 ## Check and publish a plugin
 
 Install `qgsmith[check]` for Bandit, or `qgsmith[check,repka]` to also use
-Repka. Run the commands from a trusted project containing `pyproject.toml`.
+Repka. The `check` extra also includes detect-secrets and Flake8. Run the
+commands from a trusted project containing `pyproject.toml`.
 Configure named destinations there:
 
 ```toml
@@ -259,6 +260,8 @@ server = "https://rm.nextgis.com"
 ```bash
 qgsmith check
 qgsmith check dist/example-1.0.zip
+qgsmith check --qgis --offline dist/example-1.0.zip
+qgsmith check --qgis dist/example-1.0.zip
 qgsmith publish --all --dry-run dist/example-1.0.zip
 qgsmith publish -t github -t official dist/example-1.0.zip
 ```
@@ -266,12 +269,14 @@ qgsmith publish -t github -t official dist/example-1.0.zip
 Without a ZIP, `check` builds in `dist/` and `publish` builds in a temporary
 directory. Both validate archive paths, the 512 MiB unpacked size limit,
 the plugin entry point, required metadata, project version and Python syntax
-under the running interpreter. Bandit scans the extracted package. Any finding
-or scan error stops publication. These checks do not guarantee moderation
+under the running interpreter. Bandit and detect-secrets scan the extracted
+package. Findings or failures in these two scans stop publication. Secret
+verification over the network is disabled; reports omit matched values.
+Flake8 reports advisory counts. These checks do not guarantee moderation
 approval or compatibility with other Python versions.
 
 `--dry-run` prints the SHA-256 and destinations offline. A real run asks for
-confirmation (`--yes` for CI), checks all destinations, then sends the same
+confirmation (`--yes` skips only this general prompt), checks all destinations, then sends the same
 ZIP in order. Only new releases are supported. A failed operation stops the
 batch; earlier uploads remain. Inspect remote state before retrying and select
 only missing destinations. Remote checks and writes are not atomic.
@@ -288,6 +293,43 @@ only missing destinations. Remote checks and writes are not atomic.
 - **QGIS**: set `QGIS_PLUGIN_TOKEN` to an access token for the existing plugin
   at plugins.qgis.org. The command checks that the new version page appears.
   Approval is a separate step. Keep credentials outside `pyproject.toml`.
+
+### Official QGIS pre-upload checklist
+
+`qgsmith check --qgis` runs the automated review without an upload token and
+prints the six manual confirmations. `--offline` and `publish --dry-run` skip
+network and source comparisons. Every real batch containing a `qgis` provider
+requires the full review and six explicit answers before any upload. Neither
+`--yes` nor an earlier successful check supplies these answers.
+
+1. Confirm ZIP layout. The QGIS policy additionally checks a 25 MB maximum,
+   numeric version, changelog, license file, email, optional icon, hidden
+   directories, native binaries and bytecode. Scripts and executable bits
+   produce warnings. Inspect license compatibility (GPLv2 or later), external
+   dependencies in About, and platform-specific requirements yourself.
+2. Confirm source equivalence. Use a clean Git checkout with a tracked README,
+   build configuration and plugin sources. Do not commit ZIPs. Local HEAD must
+   equal the anonymous HTTPS repository HEAD or tag `VERSION` or `vVERSION`.
+   qgsmith rebuilds the manifest and compares metadata and mapped source files.
+   Qt tools are required for projects with generated files. Compiled `.qm`
+   contents and RCC index bytes are excluded; generated Python code is checked.
+3. Read the English description. The automated test only rejects obvious
+   omissions; confirm it describes the plugin's purpose.
+4. Confirm the homepage explains usage, the tracker accepts issues, and the
+   repository exposes public source. qgsmith checks public HTTPS responses
+   for these three fields. Check any additional links manually.
+5. Test this exact version in QGIS, including installation and startup.
+6. Consent to plugin management email, keep the metadata address current and
+   respond to correspondence. Do not put tokens in metadata or project files.
+
+These are conservative local checks. The server applies its own rules
+asynchronously. Check the version's Security tab and email after submission.
+Preserve the package identifier between releases. See the official
+[publishing guidelines](https://plugins.qgis.org/docs/publish),
+[approval process](https://plugins.qgis.org/docs/approval),
+[FAQ](https://plugins.qgis.org/docs/faq) and
+[security scanning](https://plugins.qgis.org/docs/security-scanning).
+Further publication work is tracked in [ROADMAP.md](ROADMAP.md).
 
 ## Typical workflow
 
