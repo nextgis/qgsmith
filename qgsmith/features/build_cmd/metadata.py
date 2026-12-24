@@ -20,6 +20,8 @@ URL_FIELDS = {
     "Homepage": "homepage",
     "Repository": "repository",
     "Issues": "tracker",
+    "Documentation": "user_guide",
+    "Video": "video",
 }
 TEXT_FIELDS = {
     "display-name": "name",
@@ -32,6 +34,7 @@ FLAGS = {
     "has-server-interface": "server",
     "experimental": "experimental",
     "deprecated": "deprecated",
+    "supports-qt6": "supportsQt6",
 }
 
 

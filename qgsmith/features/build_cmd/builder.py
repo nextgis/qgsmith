@@ -5,6 +5,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from qgsmith.features.build_cmd.metadata import MetadataRenderer
 from qgsmith.project.context import ProjectContext
@@ -21,6 +22,7 @@ class BuildResult:
     mapping: dict[Path, Path]
     metadata: str
     resources: dict[Path, str]
+    translations: dict[Path, bytes]
 
 
 class PluginBuilder:
@@ -39,7 +41,7 @@ class PluginBuilder:
     def build(self) -> BuildResult:
         """Return the plugin mapping and rendered ``metadata.txt``."""
         metadata = self._metadata.render(self._project)
-        self._compile_translations()
+        translations = self._compile_translations()
         mapping = self._create_mapping()
         if icon := self._project.qgsmith_settings.get("icon"):
             source = self._project.source_root / icon
@@ -47,8 +49,9 @@ class PluginBuilder:
         plugin_path = Path(self._project.name) / "metadata.txt"
         mapping[self._metadata_path()] = plugin_path
         resources = self._compile_resources()
-        mapping = {k: v for k, v in mapping.items() if v not in resources}
-        return BuildResult(mapping, metadata, resources)
+        generated = resources.keys() | translations.keys()
+        mapping = {k: v for k, v in mapping.items() if v not in generated}
+        return BuildResult(mapping, metadata, resources, translations)
 
     def _compile_resources(self) -> dict[Path, str]:
         settings = self._project.qgsmith_settings.get("resources", {})
@@ -186,25 +189,48 @@ class PluginBuilder:
         # into the staging directory.
         return self._project.root / "build" / "metadata.txt"
 
-    def _compile_translations(self) -> None:
-        settings = self._project.qgsmith_settings.get("translations")
+    def _compile_translations(self) -> dict[Path, bytes]:
+        settings = self._project.qgsmith_settings.get("translations", {})
         if not isinstance(settings, dict):
-            return
+            raise BuildError("translations must be a table")
         patterns = settings.get("ts-files", [])
-        if not isinstance(patterns, list):
-            return
-        ts_paths = [
-            path
-            for pattern in patterns
-            for path in self._project.root.rglob(str(pattern))
-        ]
-        if not ts_paths:
-            return
-        command = ["lrelease"]
-        if settings.get("no-obsolete"):
-            command.append("-noobsolete")
-        command.extend(str(path) for path in ts_paths)
-        self._run(command, "lrelease")
+        if not isinstance(patterns, list) or not all(
+            isinstance(pattern, str) and pattern for pattern in patterns
+        ):
+            raise BuildError("translations.ts-files must be a list of paths")
+        catalogs = {}
+        for pattern in patterns:
+            paths = sorted(self._project.root.glob(pattern))
+            if not paths:
+                raise BuildError(f"No translation file matches {pattern}")
+            for path in paths:
+                target = self._catalog_target(path)
+                if target not in catalogs:
+                    catalogs[target] = self._compile_catalog(path)
+        return catalogs
+
+    def _catalog_target(self, path: Path) -> Path:
+        root = self._project.source_root
+        if (
+            ".." in path.parts
+            or not path.is_relative_to(root)
+            or not path.resolve().is_relative_to(root.resolve())
+        ):
+            raise BuildError(f"Catalog outside plugin source: {path}")
+        return Path(self._project.name) / path.relative_to(root).with_suffix(
+            ".qm"
+        )
+
+    def _compile_catalog(self, source: Path) -> bytes:
+        # -noobsolete belongs to lupdate. lrelease omits obsolete entries.
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / source.with_suffix(".qm").name
+            self._run(
+                ["lrelease", str(source), "-qm", str(output)], "lrelease"
+            )
+            if not output.is_file() or not output.stat().st_size:
+                raise BuildError(f"lrelease produced no catalog for {source}")
+            return output.read_bytes()
 
     @staticmethod
     def _run(command: list[str], tool: str) -> str:

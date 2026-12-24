@@ -101,6 +101,12 @@ class PluginInstaller:
     ) -> None:
         metadata_path = plugin_path / "metadata.txt"
         self._writer.write(metadata_path, build.metadata)
+        for relative, data in build.translations.items():
+            destination = plugin_path / relative.relative_to(
+                self._project.name
+            )
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(data)
         for relative, content in build.resources.items():
             destination = plugin_path / relative.relative_to(
                 self._project.name

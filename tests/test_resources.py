@@ -75,6 +75,38 @@ def test_resources_in_zip_and_install(project, monkeypatch, binding):
     assert stale.read_text(encoding="utf-8") == "old"
 
 
+def test_catalogs_in_zip_and_install(project, monkeypatch):
+    from subprocess import CompletedProcess
+
+    source = project.source_root / "i18n/maps_ru.ts"
+    source.parent.mkdir()
+    source.touch()
+    project.qgsmith_settings.pop("resources")
+    project.qgsmith_settings["translations"] = {
+        "ts-files": ["src/maps/i18n/*.ts"],
+        "no-obsolete": True,
+    }
+    project.qgsmith_settings["package-data"] = {"maps.i18n": ["*.qm"]}
+    data = b"\x00\xffcatalog"
+
+    def compile_catalog(command, **kwargs):
+        assert command[:-1] == ["lrelease", str(source), "-qm"]
+        Path(command[-1]).write_bytes(data)
+        return CompletedProcess(command, 0, stdout="")
+
+    monkeypatch.setattr("subprocess.run", compile_catalog)
+    with ZipFile(PluginPackager(project).pack()) as archive:
+        assert archive.read("maps/i18n/maps_ru.qm") == data
+    stale = source.with_suffix(".qm")
+    assert not stale.exists()
+    stale.write_bytes(b"old")
+    target = PluginInstaller(project).install(
+        InstallOptions(output=project.root / "profile")
+    )
+    assert (target / "i18n/maps_ru.qm").read_bytes() == data
+    assert stale.read_bytes() == b"old"
+
+
 def test_missing_resource_fails_before_replacing_plugin(project):
     (project.source_root / "ui/icons.qrc").unlink()
     output = project.root / "profile"

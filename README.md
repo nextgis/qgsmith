@@ -77,6 +77,7 @@ requires-qgis = ">=3.32,<5"
 category = "Web"
 has-processing-provider = true
 has-server-interface = false
+supports-qt6 = true
 icon = "assets/icon.svg"
 requires-plugins = ["Example Plugin==1.2"]
 
@@ -107,7 +108,14 @@ original source string and the disambiguation comment containing the field
 key, e.g. `description`. File paths are project-relative. Inline values take
 precedence. Configure localized links (Homepage, Repository, Issues) in the
 `[tool.qgsmith.urls.<locale>]` table. They are excluded from translation catalogs.
-Plugins can read them with `qgis.utils.pluginMetadata` using the localized key.
+`Documentation` and `Video` in `[project.urls]` and localized URL tables
+become `user_guide` and `video`. Plugins can read them with
+`qgis.utils.pluginMetadata` using the localized key.
+
+Set `ts-files = ["src/my_plugin/i18n/*.ts"]` under `[tool.qgsmith.translations]`
+to compile Qt catalogs with `lrelease` on PATH. `pack` and `install` place
+each `.qm` at the matching path inside the plugin without modifying the
+source directory. No `package-data` entry is needed for compiled catalogs.
 
 `install --editable` creates file symlinks after testing support in the
 selected destination. On Windows this may require Developer Mode or symlink

@@ -33,6 +33,25 @@ def project(tmp_path):
     )
 
 
+def test_localized_documentation_and_video(project):
+    project.project_settings["urls"].update(
+        Documentation="https://example.org/help", Video="https://example.org/v"
+    )
+    project.qgsmith_settings.update(
+        {
+            "supports-qt6": True,
+            "urls": {"ru": {"Documentation": "https://example.org/ru"}},
+        }
+    )
+    config = ConfigParser()
+    config.read_string(MetadataRenderer().render(project))
+    general = config["general"]
+    assert general.getboolean("supportsQt6")
+    assert general["user_guide"] == "https://example.org/help"
+    assert general["video"] == "https://example.org/v"
+    assert general["user_guide[ru]"] == "https://example.org/ru"
+
+
 @pytest.mark.parametrize(
     "spec,expected",
     [
@@ -76,6 +95,7 @@ def test_invalid_bounds(spec):
         ("requires-plugins", ["Maps>=1"]),
         ("requires-plugins", ["Maps==invalid"]),
         ("has-server-interface", "true"),
+        ("supports-qt6", "true"),
     ],
 )
 def test_invalid_metadata(project, key, value):

@@ -73,6 +73,10 @@ class PluginPackager:
             destination = staging / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(source.read_bytes())
+        for relative, data in build.translations.items():
+            destination = staging / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(data)
         for relative, content in build.resources.items():
             destination = staging / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
