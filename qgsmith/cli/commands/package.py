@@ -1,20 +1,37 @@
+import sys
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
+from qgsmith.cli.runtime import (
+    Color,
+    ColorOption,
+    Json,
+    LogFile,
+    LogLevel,
+    Output,
+    PartialFailure,
+    Quiet,
+    Verbose,
+    invocation,
+    message,
+)
+from qgsmith.features.package.inspection import PackageInfo
 from qgsmith.features.package.packager import PackOptions, PluginPackager
 from qgsmith.features.package.publishing.plan import plan
 from qgsmith.features.package.publishing.policy import CHECKLIST
 from qgsmith.features.package.publishing.service import (
+    PartialPublication,
     prepare_submission,
     prepare_target,
     publish,
     review_qgis,
     snapshot,
 )
-from qgsmith.features.package.validation.check import check
-from qgsmith.features.project.context import ProjectLocator
+from qgsmith.features.package.validation.check import Artifact, check
+from qgsmith.features.project.context import ProjectContext
 
 Archive = Annotated[
     Path | None,
@@ -23,26 +40,61 @@ Archive = Annotated[
 
 
 def check_plugin(
+    ctx: typer.Context,
     archive: Archive = None,
-    qgis: bool = typer.Option(
-        False,
-        "--qgis",
-        help="Check the QGIS policy, public links and Git sources.",
-    ),
+    target: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--target",
+            "-t",
+            help="Named publication target; repeat to combine.",
+        ),
+    ] = None,
     offline: bool = typer.Option(
-        False, "--offline", help="Skip public checks with --qgis."
+        False, "--offline", help="Skip public link and Git source checks."
     ),
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
 ) -> None:
     """Check ZIP layout, metadata, Python syntax, Bandit and secrets."""
-    project = ProjectLocator().discover()
-    artifact = check(project, archive)
+    command = invocation(ctx)
+    project = command.project()
+    output = ctx.obj
+    with output.progress("Checking plugin ZIP"):
+        artifact = check(project, command.path(archive))
     for warning in artifact.advisories:
-        typer.echo(f"Advisory: {warning}", err=True)
-    if qgis:
-        review_qgis(project, artifact, typer.echo, online=not offline)
-        for key, question in CHECKLIST.items():
-            typer.echo(f"[ ] {key}: {question}")
-    typer.echo(f"Checked {artifact.path} (SHA-256: {artifact.digest})")
+        output.warning(warning)
+    targets = plan(project, artifact, target, False) if target else []
+    review = []
+    if any(item.provider == "qgis" for item in targets):
+        with (
+            output.progress("Verifying public QGIS release sources")
+            if not offline
+            else nullcontext()
+        ):
+            review_qgis(
+                project,
+                artifact,
+                lambda line: review.append(message(line)),
+                online=not offline,
+            )
+        review.extend(
+            f"[ ] {key}: {question}" for key, question in CHECKLIST.items()
+        )
+    output.result(
+        {
+            "path": str(artifact.path),
+            "sha256": artifact.digest,
+            "review": review,
+        },
+        "\n".join(
+            [*review, f"Checked {artifact.path} (SHA-256: {artifact.digest})"]
+        ),
+    )
 
 
 def publish_plugin(
@@ -68,56 +120,252 @@ def publish_plugin(
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Confirm publication."
     ),
+    no_input: bool = typer.Option(
+        False, "--no-input", help="Do not ask questions."
+    ),
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
 ) -> None:
     """Publish one checked ZIP to selected repositories."""
     if bool(target) == all_targets:
-        typer.echo(ctx.get_help(), err=True)
         raise typer.BadParameter("Specify --target or --all")
-    project = ProjectLocator().discover()
-    with snapshot(project, archive) as artifact:
-        targets = plan(project, artifact, target or [], all_targets)
-        if replace:
-            if all(item.provider == "qgis" for item in targets):
-                raise typer.BadParameter("QGIS replacement is unsupported")
-            typer.echo("Replace conflicting ZIPs outside QGIS; keep Git tags.")
-        typer.echo(f"{artifact.path.name} SHA-256: {artifact.digest}")
-        for warning in artifact.advisories:
-            typer.echo(f"Advisory: {warning}", err=True)
-        for item in targets:
-            typer.echo(item.describe())
-        if dry_run:
-            if any(item.provider == "qgis" for item in targets):
-                review_qgis(project, artifact, typer.echo, online=False)
-                for key, question in CHECKLIST.items():
-                    typer.echo(f"[ ] {key}: {question}")
-            return
-        if not yes:
-            typer.confirm("Publish this ZIP?", abort=True)
+    command = invocation(ctx)
+    project = command.project()
+    original = command.path(archive)
+    statuses: list[str] = []
+    try:
+        with snapshot(project, original, stage=ctx.obj.progress) as artifact:
+            _publish(
+                project,
+                artifact,
+                target or [],
+                all_targets,
+                dry_run,
+                replace,
+                yes,
+                no_input,
+                ctx.obj,
+                statuses,
+            )
+    except PartialPublication as error:
+        retained = (
+            f"Verified ZIP: {error.verified_archive}\n"
+            "After checking the failed destination, retry only the "
+            "remaining targets using the verified ZIP."
+            if error.verified_archive
+            else "Could not retain the verified ZIP."
+        )
+        raise PartialFailure(
+            f"{message(error)}\n{retained}\nSHA-256: {error.digest}",
+            data={
+                "status": statuses,
+                "unconfirmed": error.unconfirmed,
+                "notAttempted": error.not_attempted,
+                "verifiedZip": str(error.verified_archive)
+                if error.verified_archive
+                else None,
+                "sha256": error.digest,
+            },
+        ) from error
 
-        def prepare(destination, checked):
-            if destination.provider == "qgis":
-                return prepare_submission(
-                    project,
-                    checked,
-                    typer.echo,
-                    lambda key, text: typer.confirm(
-                        f"{key}: {text}", default=False
-                    ),
-                )
+
+def _publish(
+    project: ProjectContext,
+    artifact: Artifact,
+    target: list[str],
+    all_targets: bool,
+    dry_run: bool,
+    replace: bool,
+    yes: bool,
+    no_input: bool,
+    output: Output,
+    statuses: list[str],
+) -> None:
+    targets = plan(project, artifact, target or [], all_targets)
+    interactive = output.can_prompt(no_input) and not dry_run
+    plan_to_stderr = interactive and not sys.stdout.isatty()
+    if replace and all(item.provider == "qgis" for item in targets):
+        raise typer.BadParameter("QGIS replacement is unsupported")
+    plan_lines = [f"{artifact.path.name} SHA-256: {artifact.digest}"]
+    if replace:
+        plan_lines.append(
+            "Replace conflicting ZIPs outside QGIS; keep Git tags."
+        )
+    plan_lines.extend(message(item.describe()) for item in targets)
+    for warning in artifact.advisories:
+        output.warning(warning)
+    data = {
+        "sha256": artifact.digest,
+        "targets": [item.name for item in targets],
+        "plan": plan_lines,
+    }
+    if dry_run:
+        if any(item.provider == "qgis" for item in targets):
+            review_qgis(
+                project,
+                artifact,
+                lambda line: plan_lines.append(message(line)),
+                online=False,
+            )
+            plan_lines.extend(
+                f"[ ] {key}: {question}" for key, question in CHECKLIST.items()
+            )
+        output.result(data, "\n".join(plan_lines))
+        return
+    if not interactive and any(item.provider == "qgis" for item in targets):
+        raise typer.BadParameter(
+            "An interactive terminal is required for the QGIS checklist"
+        )
+    if not yes and not interactive:
+        raise typer.BadParameter(
+            "Use --yes to confirm publication without input"
+        )
+    if not output.json:
+        for line in plan_lines:
+            typer.echo(line, err=plan_to_stderr)
+    if not yes:
+        typer.confirm("Publish this ZIP?", abort=True, err=True)
+
+    def prepare(destination, checked):
+        if destination.provider == "qgis":
+            return prepare_submission(
+                project,
+                checked,
+                lambda text: typer.echo(message(text), err=plan_to_stderr),
+                lambda key, text: typer.confirm(
+                    f"{key}: {text}", default=False, err=True
+                ),
+                stage=output.progress,
+            )
+        with output.progress(f"Checking destination {destination.name}"):
             return prepare_target(destination, checked, replace=replace)
 
-        publish(targets, artifact, prepare, typer.echo)
+    def report_status(text: str) -> None:
+        text = message(text)
+        statuses.append(text)
+        output.detail(text)
+        if not output.json:
+            typer.echo(text)
+
+    publish(targets, artifact, prepare, report_status, stage=output.progress)
+    output.result({**data, "status": statuses}, "")
 
 
 def pack_plugin(
+    ctx: typer.Context,
     output: Annotated[
         Path | None,
         typer.Option(
-            "--output", "-o", help="Output directory (default: dist/)."
+            "--output",
+            "-o",
+            help="Output directory (default: package.output or dist/).",
+            metavar="PATH",
         ),
     ] = None,
+    check_archive: Annotated[
+        bool,
+        typer.Option(
+            "--check",
+            help="Validate the resulting ZIP, including security checks.",
+        ),
+    ] = False,
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
 ) -> None:
-    """Build a distributable zip archive of the plugin."""
-    project = ProjectLocator().discover()
-    archive = PluginPackager(project).pack(PackOptions(output=output))
-    typer.echo(str(archive))
+    """Build a distributable ZIP and retain the shared plugin build."""
+    command = invocation(ctx)
+    project = command.project()
+    result = ctx.obj
+    with result.progress(f"Building ZIP for {project.package_name}"):
+        archive = PluginPackager(project).pack(
+            PackOptions(output=command.path(output))
+        )
+    info = PackageInfo.read(archive)
+    if check_archive:
+        with result.progress("Checking plugin ZIP"):
+            artifact = check(project, archive)
+        for warning in artifact.advisories:
+            result.warning(warning)
+    result.detail(f"SHA-256: {info.digest}")
+    result.success(
+        _info_data(info),
+        "Built",
+        f"{info.path} ({len(info.files)} files, {info.size} bytes)",
+    )
+
+
+def info_package(
+    ctx: typer.Context,
+    archive: Annotated[
+        Path,
+        typer.Argument(metavar="ARCHIVE", help="Existing plugin ZIP to read."),
+    ],
+    files: Annotated[
+        bool, typer.Option("--files", help="List archive members.")
+    ] = False,
+    tree: Annotated[
+        bool, typer.Option("--tree", help="Show archive members as a tree.")
+    ] = False,
+    json_output: Json = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
+) -> None:
+    """Inspect an existing plugin ZIP without extracting or installing it."""
+    if files and tree:
+        raise typer.BadParameter("Choose one of --files and --tree")
+    info = PackageInfo.read((invocation(ctx).cwd / archive).resolve())
+    data = _info_data(info)
+    lines = [
+        f"{data['name']} {data['version']}",
+        f"Archive: {info.path}",
+        f"Files: {len(info.files)} ({info.size} bytes compressed; "
+        f"{info.unpacked_size} bytes unpacked)",
+        f"QGIS: {data['qgisMinimumVersion'] or 'Unknown'} – "
+        f"{data['qgisMaximumVersion'] or 'Unknown'}",
+        f"SHA-256: {info.digest}",
+    ]
+    if files or tree:
+        data["files"] = list(info.files)
+        lines.extend(_file_tree(info.files) if tree else info.files)
+    ctx.obj.result(data, "\n".join(lines))
+
+
+def _info_data(info: PackageInfo) -> dict[str, object]:
+    return {
+        "path": str(info.path),
+        "package": info.package,
+        "name": info.metadata.get("name", info.package),
+        "version": info.metadata.get("version"),
+        "qgisMinimumVersion": info.metadata.get("qgisminimumversion"),
+        "qgisMaximumVersion": info.metadata.get("qgismaximumversion"),
+        "fileCount": len(info.files),
+        "size": info.size,
+        "unpackedSize": info.unpacked_size,
+        "sha256": info.digest,
+    }
+
+
+def _file_tree(files: tuple[str, ...]) -> list[str]:
+    seen = set()
+    lines = []
+    for path in files:
+        parts = path.split("/")
+        for index, name in enumerate(parts):
+            key = tuple(parts[: index + 1])
+            if key not in seen:
+                seen.add(key)
+                lines.append(
+                    "  " * index
+                    + name
+                    + ("/" if index < len(parts) - 1 else "")
+                )
+    return lines

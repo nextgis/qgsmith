@@ -11,7 +11,6 @@ import yaml
 from qgsmith.infrastructure.filesystem.text import AtomicTextWriter
 
 from .pre_commit_template import QGSMITH_REPOSITORIES
-from .ruff import RuffConfigurator
 
 
 class PreCommitConfigError(ValueError):
@@ -35,10 +34,6 @@ class PreCommitHookInstaller:
         self._which = which
         self._run = run
 
-    def is_available(self) -> bool:
-        """Return whether the pre-commit executable is available on PATH."""
-        return self._which("pre-commit") is not None
-
     def install(self) -> None:
         """Install hooks using the pre-commit executable on PATH."""
         executable = self._which("pre-commit")
@@ -52,6 +47,7 @@ class PreCommitHookInstaller:
                 cwd=self._project_root,
                 check=False,
                 capture_output=True,
+                stdin=subprocess.DEVNULL,
                 text=True,
             )
         except OSError as error:
@@ -60,7 +56,8 @@ class PreCommitHookInstaller:
             ) from error
         if result.returncode != 0:
             raise PreCommitInstallationError(
-                result.stderr.strip() or "pre-commit install failed"
+                f"pre-commit install failed (exit {result.returncode}); "
+                "check the Git checkout and hook permissions"
             )
 
 
@@ -72,10 +69,9 @@ class PreCommitConfigurator:
     ):
         self._path = project_root / ".pre-commit-config.yaml"
         self._writer = writer or AtomicTextWriter()
-        self._ruff = RuffConfigurator(project_root, self._writer)
 
-    def update(self) -> tuple[Path, Path]:
-        """Create pre-commit hooks and merge the Ruff profile."""
+    def update(self) -> Path:
+        """Write the pre-commit configuration without installing hooks."""
         existing_data = self._read()
         repositories = existing_data.get("repos")
         if repositories is None:
@@ -92,11 +88,8 @@ class PreCommitConfigurator:
         dumped_content = yaml.safe_dump(
             existing_data, sort_keys=False, allow_unicode=False
         )
-        ruff_content = self._ruff.render()
-        self._writer.write_many(
-            ((self._path, dumped_content), (self._ruff.path, ruff_content))
-        )
-        return self._path, self._ruff.path
+        self._writer.write(self._path, dumped_content)
+        return self._path
 
     def _read(self) -> dict[str, object]:
         if not self._path.exists():

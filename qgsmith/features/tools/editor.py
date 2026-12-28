@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import platform
 import subprocess
 from dataclasses import dataclass
 from hashlib import sha256
@@ -14,6 +13,8 @@ from qgsmith.features.qgis.models import QgisCommand, QgisEnvironment
 from qgsmith.infrastructure.filesystem.text import AtomicTextWriter
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from qgsmith.features.project.context import ProjectContext
 
 
@@ -59,9 +60,8 @@ class QgisPythonEditorConfigurationFactory:
                 self._project.root / ".qgsmith" / f"python-{command_key}.cmd"
             )
             command_line = subprocess.list2cmdline(command.invocation())
-            self._writer.write(
-                wrapper_path,
-                f"@echo off\r\n{command_line} %*\r\n",
+            self._write_wrapper(
+                wrapper_path, f"@echo off\n{command_line} %*\n"
             )
             return str(wrapper_path)
 
@@ -69,8 +69,18 @@ class QgisPythonEditorConfigurationFactory:
             self._project.root / ".qgsmith" / f"python-{command_key}.sh"
         )
         command_line = " ".join(quote(part) for part in command.invocation())
-        self._writer.write(
+        self._write_wrapper(
             wrapper_path, f'#!/bin/sh\nexec {command_line} "$@"\n'
         )
-        wrapper_path.chmod(0o755)
+        if wrapper_path.stat().st_mode & 0o777 != 0o755:
+            wrapper_path.chmod(0o755)
         return str(wrapper_path)
+
+    def _write_wrapper(self, path: Path, content: str) -> None:
+        expected = content.replace("\n", os.linesep).encode("utf-8")
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or path.read_bytes() != expected
+        ):
+            self._writer.write(path, content)

@@ -959,12 +959,16 @@ def test_unproven_original_blocks_delivery(
 ):
     project = mixed_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    (project.source_root / "actions.py").write_text(code)
     profile = tmp_path / "profile"
+    installed = PluginInstaller(project).install(
+        InstallOptions(output=profile)
+    )
+    installed_before = (installed / "actions.py").read_bytes()
+    manifest = tmp_path / "build/demo/i18n/catalogs.json"
+    manifest_before = manifest.read_bytes()
+    (project.source_root / "actions.py").write_text(code)
     paths = [
-        tmp_path / "build/demo/i18n/catalogs.json",
         tmp_path / "dist/demo-1.0.zip",
-        profile / "demo/old.py",
     ]
     for path in paths:
         path.parent.mkdir(parents=True)
@@ -978,6 +982,8 @@ def test_unproven_original_blocks_delivery(
             InstallOptions(output=profile, force=True)
         )
     assert all(path.read_bytes() == b"old" for path in paths)
+    assert (installed / "actions.py").read_bytes() == installed_before
+    assert manifest.read_bytes() == manifest_before
 
 
 def configure_text_only(config: Path) -> None:
@@ -1163,7 +1169,6 @@ def assert_blocked_delivery(project, operation, code, monkeypatch):
         Path("build/demo/ru.qm"),
         Path("build/demo/i18n/catalogs.json"),
         Path("dist/demo-1.0.zip"),
-        profile / "demo/old.py",
     ]:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"old")
@@ -1189,11 +1194,11 @@ def assert_blocked_delivery(project, operation, code, monkeypatch):
             PluginInstaller(project).install(
                 InstallOptions(
                     output=profile,
-                    force=True,
                     editable=operation == "editable",
                 )
             )
     assert files() == previous
+    assert not profile.exists()
 
 
 @pytest.mark.skipif(

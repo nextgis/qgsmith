@@ -179,8 +179,11 @@ class QtToolchain:
                 or process.stderr.strip()
                 or not output.is_file()
             ):
-                detail = process.stderr.decode(errors="replace")
-                raise ValueError(f"{self.compiler}: {detail}")
+                raise ValueError(
+                    "Qt lrelease failed or produced diagnostics; "
+                    "check the catalog and Qt tools "
+                    f"(exit {process.returncode})"
+                )
             qm = output.read_bytes()
         if not qm:
             raise ValueError(f"{self.compiler} produced an empty catalog")

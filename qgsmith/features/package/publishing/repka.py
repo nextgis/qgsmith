@@ -2,6 +2,7 @@ from collections.abc import Callable
 from hashlib import sha256
 
 from ..validation.check import Artifact
+from .errors import PublicationError
 from .plan import Target
 
 
@@ -13,10 +14,10 @@ def _identity(release):
 def _digest(client, release, name):
     matches = [a for a in release.assets if a.name == name]
     if len(matches) != 1 or not matches[0].id:
-        raise RuntimeError(f"Expected one Repka asset named {name}")
+        raise PublicationError(f"Expected one Repka asset named {name}")
     data = client.assets.download(matches[0].id)
     if not data.startswith(b"PK\x03\x04"):
-        raise RuntimeError("Invalid Repka ZIP")
+        raise PublicationError("Invalid Repka ZIP")
     return sha256(data).hexdigest()
 
 
@@ -32,7 +33,7 @@ def prepare_repka(
         )
         from repka_sdk.config import resolve_configuration
     except ImportError as exc:
-        raise RuntimeError(
+        raise PublicationError(
             "Install Repka with pip install 'qgsmith[repka]'"
         ) from exc
 
@@ -64,14 +65,14 @@ def prepare_repka(
                 old = client.releases.get(matches[0].id)
                 digest = _digest(client, old, name)
     except Exception as exc:
-        raise RuntimeError(
+        raise PublicationError(
             f"{target.name}: check Repka credentials, repository and package"
         ) from exc
     if matches:
         if digest == artifact.digest:
             return None
         if not replace:
-            raise RuntimeError(
+            raise PublicationError(
                 f"{target.name}: conflicting ZIP, SHA-256 {digest}"
             )
 
@@ -82,13 +83,13 @@ def prepare_repka(
                 new = client.assets.upload(artifact.path)
                 current = client.releases.get(old.id)
                 if _identity(current) != _identity(old):
-                    raise RuntimeError("Repka release changed")
+                    raise PublicationError("Repka release changed")
                 assets = [new if a.name == name else a for a in current.assets]
                 updated = client.releases.update(
                     old.id, ReleaseInput(assets=assets), package=package
                 )
                 if _digest(client, updated, name) != artifact.digest:
-                    raise RuntimeError("Repka checksum mismatch")
+                    raise PublicationError("Repka checksum mismatch")
 
         return swap
 
@@ -103,6 +104,6 @@ def prepare_repka(
                 package, [artifact.path], write, version_tag=target.tag
             )
             if _digest(client, release, name) != artifact.digest:
-                raise RuntimeError("Repka checksum mismatch")
+                raise PublicationError("Repka checksum mismatch")
 
     return upload

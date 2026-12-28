@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import sys
-from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from qgsmith.features.qgis.models import QgisEnvironment
 from qgsmith.infrastructure.filesystem.text import AtomicTextWriter
 from qgsmith.infrastructure.jsonc import JsoncDocument
 
@@ -18,73 +15,6 @@ if TYPE_CHECKING:
 
 ATTACH_CONFIGURATION_NAME = "qgsmith: Attach QGIS"
 MANAGED_EXTRA_PATHS_KEY = "qgsmith.managedPythonAnalysisPaths"
-
-
-class QgisEnvironmentSelector:
-    """Select one cached runtime through an explicit or interactive choice."""
-
-    def __init__(
-        self,
-        environments: tuple[QgisEnvironment, ...],
-        isatty: Callable[[], bool] | None = None,
-        prompt: Callable[[str], str] | None = None,
-    ):
-        self._environments = environments
-        self._isatty = isatty or sys.stdin.isatty
-        self._prompt = prompt or input
-
-    def select(self, selection: str | None = None) -> QgisEnvironment:
-        """Select one environment, prompting only with an available TTY."""
-        if not self._environments:
-            raise RuntimeError(
-                "No validated QGIS environments found; "
-                "run `qgsmith qgis detect` first"
-            )
-        if selection is not None:
-            return self._select_explicit(selection)
-        if len(self._environments) == 1:
-            return self._environments[0]
-        if not self._isatty():
-            raise RuntimeError(
-                "Multiple QGIS environments found; pass --environment "
-                "with its 1-based number"
-            )
-        choices = "\n".join(
-            f"{index}: {environment.version} "
-            f"({environment.command.executable})"
-            for index, environment in enumerate(self._environments, start=1)
-        )
-        try:
-            return self._select_explicit(
-                self._prompt(
-                    f"Select a QGIS environment:\n{choices}\nNumber: "
-                )
-            )
-        except EOFError as error:
-            raise RuntimeError(
-                "Could not select a QGIS environment"
-            ) from error
-
-    def _select_explicit(self, selection: str) -> QgisEnvironment:
-        if selection.isdecimal():
-            index = int(selection) - 1
-            if 0 <= index < len(self._environments):
-                return self._environments[index]
-        selection_path = self._normalize_path(selection)
-        for environment in self._environments:
-            if selection_path == self._normalize_path(
-                str(environment.command.executable)
-            ):
-                return environment
-        raise RuntimeError(f"No cached QGIS environment matches '{selection}'")
-
-    @staticmethod
-    def _normalize_path(value: str) -> str:
-        """Compare paths regardless of separator and case on Windows."""
-        try:
-            return str(Path(value).resolve())
-        except OSError:
-            return value
 
 
 class VscodeConfigurator:
@@ -113,10 +43,16 @@ class VscodeConfigurator:
         self._update_launch(launch)
         settings_content = self._settings.render(settings)
         launch_content = self._launch.render(launch)
+        outputs = (
+            (self._settings.path, settings_content),
+            (self._launch.path, launch_content),
+        )
         self._writer.write_many(
-            (
-                (self._settings.path, settings_content),
-                (self._launch.path, launch_content),
+            tuple(
+                (path, content)
+                for path, content in outputs
+                if not path.is_file()
+                or path.read_text(encoding="utf-8") != content
             )
         )
         return self._settings.path, self._launch.path

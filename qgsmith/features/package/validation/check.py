@@ -16,7 +16,7 @@ from qgsmith.features.build.versions import plugin_version
 from qgsmith.features.project.context import ProjectContext
 
 from ..packager import PluginPackager
-from .scanning import scan_secrets, style_report
+from .scanning import ArchiveScanError, scan_secrets, style_report
 
 
 @dataclass(frozen=True)
@@ -34,7 +34,7 @@ def _unpack(archive: ZipFile, root: Path, package: str) -> None:
     seen = set()
     total = 0
     for member in archive.infolist():
-        name = _member_name(member, package, seen)
+        name = archive_member_name(member, package, seen)
         total += member.file_size
         if total > 512 * 1024**2:
             raise ValueError("Unpacked plugin exceeds 512 MiB")
@@ -42,7 +42,8 @@ def _unpack(archive: ZipFile, root: Path, package: str) -> None:
             _write_source(root / name, archive.read(member), name)
 
 
-def _member_name(member: ZipInfo, package: str, seen: set[str]) -> str:
+def archive_member_name(member: ZipInfo, package: str, seen: set[str]) -> str:
+    """Validate a member and reserve its case-insensitive archive path."""
     name = member.filename.removesuffix("/")
     parts = name.split("/")
     if (
@@ -78,23 +79,23 @@ def _bandit(root: Path) -> None:
             timeout=180,
         )
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError("Bandit timed out") from exc
+        raise ArchiveScanError("Bandit timed out") from exc
     if b"No module named bandit" in result.stderr:
-        raise RuntimeError(
+        raise ArchiveScanError(
             "Install security checks with pip install 'qgsmith[check]'"
         )
     if result.returncode not in (0, 1) or not result.stdout:
-        raise RuntimeError("Bandit could not scan the archive")
+        raise ArchiveScanError("Bandit could not scan the archive")
     report = json.loads(result.stdout)
     if report["errors"] or not report["metrics"]["_totals"]["loc"]:
-        raise RuntimeError("Bandit skipped files or found no Python code")
+        raise ArchiveScanError("Bandit skipped files or found no Python code")
     if result.returncode or report["results"]:
         issues = [
             f"{r['filename']}:{r['line_number']} {r['test_id']}"
             f" {r['issue_text']}"
             for r in report["results"]
         ]
-        raise RuntimeError("Bandit failed:\n" + "\n".join(issues))
+        raise ArchiveScanError("Bandit failed:\n" + "\n".join(issues))
 
 
 def validate_identity(project: ProjectContext) -> str:

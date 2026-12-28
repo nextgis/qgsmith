@@ -1,7 +1,6 @@
 from pathlib import Path
 from typing import cast
 
-import pytest
 import tomlkit
 import yaml
 
@@ -12,7 +11,7 @@ from qgsmith.features.tools.pre_commit_template import (
     QGSMITH_REPOSITORIES,
     RUFF_PRE_COMMIT_REVISION,
 )
-from qgsmith.features.tools.ruff import RuffConfigError
+from qgsmith.features.tools.ruff import RuffConfigurator
 
 
 def test_base_pre_commit_preset() -> None:
@@ -74,7 +73,7 @@ def test_base_pre_commit_preset() -> None:
 
 def test_pre_commit_create_and_idempotent_update(tmp_path: Path) -> None:
     configurator = PreCommitConfigurator(tmp_path)
-    pre_commit_path, pyproject_path = configurator.update()
+    pre_commit_path = configurator.update()
     first_content = (tmp_path / ".pre-commit-config.yaml").read_text(
         encoding="utf-8"
     )
@@ -87,10 +86,10 @@ def test_pre_commit_create_and_idempotent_update(tmp_path: Path) -> None:
     assert config["repos"][0]["rev"] == PRE_COMMIT_HOOKS_REVISION
     assert config["repos"][1]["rev"] == RUFF_PRE_COMMIT_REVISION
     assert pre_commit_path == tmp_path / ".pre-commit-config.yaml"
-    assert pyproject_path == tmp_path / "pyproject.toml"
+    assert not (tmp_path / "pyproject.toml").exists()
 
 
-def test_pre_commit_merges_qgsmith_ruff_profile_without_resetting_pyproject(
+def test_ruff_merges_profile_without_resetting_pyproject(
     tmp_path: Path,
 ) -> None:
     pyproject_path = tmp_path / "pyproject.toml"
@@ -114,7 +113,7 @@ def test_pre_commit_merges_qgsmith_ruff_profile_without_resetting_pyproject(
         encoding="utf-8",
     )
 
-    PreCommitConfigurator(tmp_path).update()
+    RuffConfigurator(tmp_path).update()
     configuration = tomlkit.parse(pyproject_path.read_text(encoding="utf-8"))
     ruff = configuration["tool"]["ruff"]
 
@@ -183,19 +182,12 @@ def test_pre_commit_preserves_user_settings_repositories_hooks_and_args(
     assert config["repos"][1]["repo"] == "local"
 
 
-def test_pre_commit_validates_ruff_before_writing(
-    tmp_path: Path,
-) -> None:
-    pre_commit_path = tmp_path / ".pre-commit-config.yaml"
-    pre_commit_path.write_text("repos: []\n", encoding="utf-8")
-    (tmp_path / "pyproject.toml").write_text(
-        "[tool]\nruff = 'invalid'\n", encoding="utf-8"
-    )
-
-    with pytest.raises(RuffConfigError, match="must be a table"):
-        PreCommitConfigurator(tmp_path).update()
-
-    assert pre_commit_path.read_text(encoding="utf-8") == "repos: []\n"
+def test_pre_commit_does_not_read_ruff_configuration(tmp_path: Path) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text("[tool]\nruff = 'invalid'\n", encoding="utf-8")
+    before = pyproject.read_bytes()
+    assert PreCommitConfigurator(tmp_path).update().is_file()
+    assert pyproject.read_bytes() == before
 
 
 def test_pre_commit_preserves_check_json_exclusions(tmp_path: Path) -> None:

@@ -1,6 +1,6 @@
+import logging
 import re
 import shlex
-import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from enum import Enum
@@ -11,7 +11,24 @@ import typer
 from tomlkit.exceptions import TOMLKitError
 
 from qgsmith.cli import i18n_output as view
-from qgsmith.features.build.staging import StagedDelivery, check_release
+from qgsmith.cli.runtime import (
+    Color,
+    ColorOption,
+    Json,
+    LogFile,
+    LogLevel,
+    OperationError,
+    PartialFailure,
+    Quiet,
+    Verbose,
+    invocation,
+    message,
+)
+from qgsmith.cli.runtime import (
+    Output as CommandOutput,
+)
+from qgsmith.features.build.staging import StagedDelivery
+from qgsmith.features.build.translation_checks import check_translation_release
 from qgsmith.features.i18n.catalogs.update import CatalogUpdate, add_catalog
 from qgsmith.features.i18n.checks.project import analyze_command
 from qgsmith.features.i18n.exchange.merge import CatalogMerge
@@ -24,9 +41,9 @@ from qgsmith.features.i18n.model import Analysis, Location
 from qgsmith.features.i18n.setup import RUNTIME_VERSION, RuntimeSetup
 from qgsmith.features.project.context import (
     ProjectContext,
-    ProjectLocator,
     ProjectNotFoundError,
 )
+from qgsmith.infrastructure.filesystem.atomic import CommitError
 
 
 class Format(str, Enum):
@@ -113,6 +130,7 @@ Preview = Annotated[
 
 
 def report(
+    ctx: typer.Context,
     command: str,
     output: Format,
     domain: list[str] | None,
@@ -124,21 +142,30 @@ def report(
     locations: Locations | None = None,
     dry_run: bool = False,
     approval: str | None = None,
+    envelope: bool = False,
+    no_input: bool = False,
 ) -> None:
     updated: list[str] = []
     token = None
     try:
-        project = ProjectLocator().discover()
-        result = analyze_command(
-            project,
-            command,
-            domain,
-            language,
-            strict=strict,
-            locations=locations,
-        )
+        project = invocation(ctx).project()
         if release:
-            check_release(project, result)
+            with ctx.obj.progress(
+                f"Checking release translations for {project.name}"
+            ):
+                result = check_translation_release(project, strict=strict)
+        else:
+            with ctx.obj.progress(
+                f"Analyzing translations for {project.name}"
+            ):
+                result = analyze_command(
+                    project,
+                    command,
+                    domain,
+                    language,
+                    strict=strict,
+                    locations=locations,
+                )
         snapshots = result.catalogs.snapshots
         if (
             locations
@@ -152,28 +179,46 @@ def report(
             if dry_run:
                 token = update.preview()
             else:
-                if update.token and approval is None and interactive(output):
+                if (
+                    update.token
+                    and approval is None
+                    and ctx.obj.can_prompt(no_input)
+                ):
                     confirm_removal(result)
                     approval = update.token
-                updated = update.write(approval)
+                with ctx.obj.progress("Updating translation catalogs"):
+                    updated = update.write(approval)
     except (ProjectNotFoundError, OSError, TOMLKitError, ValueError) as error:
         result = Analysis()
         result.issue(
             "I18N005",
             Location("pyproject.toml"),
-            str(error),
+            message(error),
             "Check the project configuration.",
         )
-    if output == Format.json:
-        view.print_json(command, result, updated, token)
+    ctx.obj.detail(f"Analyzed {len(result.catalogs.snapshots)} catalog(s)")
+    for issue in result.diagnostics:
+        ctx.obj.log(
+            logging.WARNING if issue.level == "warning" else logging.ERROR,
+            f"{issue.code}: {issue.reason}",
+        )
+    if output == Format.json or envelope:
+        view.print_json(command, result, updated, token, envelope=envelope)
     else:
-        text_report(command, result, updated, dry_run)
+        text_report(command, result, updated, dry_run, ctx.obj)
         if release and result.complete:
             typer.echo(
                 f"Release checks passed. Source IDs: {len(result.id_owners)}"
             )
         if token:
-            args = ["qgsmith", "i18n", "update", "--no-obsolete"]
+            args = [
+                "qgsmith",
+                "--project",
+                str(project.root),
+                "i18n",
+                "update",
+                "--no-obsolete",
+            ]
             if locations:
                 args.extend(["--locations", locations.value])
             for name in domain or []:
@@ -184,17 +229,12 @@ def report(
                 f"After review: {shlex.join(args)} --confirm-removal {token}"
             )
     if not result.complete:
-        raise typer.Exit(1)
-
-
-def interactive(output: Format) -> bool:
-    return output == Format.text and all(
-        stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)
-    )
+        raise typer.Exit(3 if updated else 1)
+    ctx.obj.log(logging.INFO, "Completed")
 
 
 def confirm_removal(result: Analysis) -> None:
-    view.plans(result, details=True)
+    view.plans(result, details=True, err=True)
     if not typer.confirm(
         "Permanently delete the listed inactive messages?",
         default=False,
@@ -209,14 +249,18 @@ def text_report(
     result: Analysis,
     updated: list[str],
     dry_run: bool,
+    output: CommandOutput,
 ) -> None:
     if command == "extract":
         view.messages(result)
-    elif command == "stats" and result.catalogs.statistics:
-        view.statistics(result)
+    elif command == "stats":
+        if result.catalogs.statistics:
+            view.statistics(result, output.console())
+        elif result.complete:
+            typer.echo("No catalogs match the selected domains and languages.")
     elif command in ("check", "update"):
         view.plans(result, details=dry_run)
-    view.diagnostics(result)
+    view.diagnostics(result, output)
     if command == "check":
         errors = sum(d.level == "error" for d in result.diagnostics)
         warnings = len(result.diagnostics) - errors
@@ -236,13 +280,14 @@ def text_report(
 
 
 def setup(
+    ctx: typer.Context,
     domain: Domain = None,
     output: Annotated[
         Path | None,
         typer.Option(
             "--output",
             "-o",
-            help="Project-relative runtime package directory.",
+            help="Runtime package directory inside the selected project.",
         ),
     ] = None,
     check: bool = typer.Option(
@@ -252,6 +297,12 @@ def setup(
         False, "--update", help="Upgrade unmodified managed copies."
     ),
     dry_run: Preview = False,
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
 ) -> None:
     """Install the plugin runtime and configured independent domain copies."""
     if domain and output:
@@ -259,29 +310,49 @@ def setup(
     if check and (update or dry_run):
         raise typer.BadParameter("Use --check separately")
     try:
-        project = ProjectLocator().discover()
-        plans = RuntimeSetup(project, domain, output).run(
-            check=check,
-            update=update,
-            dry_run=dry_run,
-        )
+        command = invocation(ctx)
+        project = command.project()
+        stage = f"Preparing translation runtime for {project.name}"
+        with ctx.obj.progress(stage):
+            plans = RuntimeSetup(
+                project, domain, command.project_output(project, output)
+            ).run(check=check, update=update, dry_run=dry_run)
+    except CommitError as error:
+        if not error.updated:
+            raise
+        paths = [str(path) for path in error.updated]
+        raise PartialFailure(
+            f"{message(error)}. Check the runtime copies with "
+            "i18n setup --check before retrying.",
+            data={"updated": paths},
+            text="\n".join(f"Updated {path}" for path in paths),
+        ) from error
     except (ValueError, OSError, ProjectNotFoundError, TOMLKitError) as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(1) from error
-    typer.echo(f"Translation runtime {RUNTIME_VERSION}")
+        raise OperationError(message(error)) from error
+    items = []
+    lines = [f"Translation runtime {RUNTIME_VERSION}"]
     for plan in plans:
-        path = plan.directory.relative_to(project.root)
+        path = str(plan.directory.relative_to(project.root))
         state = "update" if plan.version else "install"
         if plan.current:
             state = "current"
         elif not (check or dry_run):
             state = "updated" if plan.version else "installed"
-        typer.echo(f"{path}: {state} (previous: {plan.version or 'missing'})")
+        items.append({"path": path, "state": state, "previous": plan.version})
+        lines.append(
+            f"{path}: {state} (previous: {plan.version or 'missing'})"
+        )
+    ctx.obj.result(
+        {"version": RUNTIME_VERSION, "copies": items},
+        "\n".join(lines),
+        complete=not check or all(plan.current for plan in plans),
+    )
     if check and not all(plan.current for plan in plans):
         raise typer.Exit(1)
 
 
 def add(
+    ctx: typer.Context,
     language: Annotated[
         str,
         typer.Argument(
@@ -294,20 +365,34 @@ def add(
         typer.Option(
             "--output",
             "-o",
-            help="New project-relative TS or XLIFF path; otherwise use "
+            help="New TS or XLIFF path inside the project; otherwise use "
             "the configured filename pattern.",
         ),
     ] = None,
     domain: Domain = None,
     locations: LocationMode = None,
     lookup: Mode = None,
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
 ) -> None:
     """Add a language by creating a new catalog from project sources."""
     try:
-        project = ProjectLocator().discover()
-        path, configured = add_catalog(
-            project, language, domain or "", lookup, output, locations
-        )
+        command = invocation(ctx)
+        project = command.project()
+        stage = f"Preparing {language} catalog for {project.name}"
+        with ctx.obj.progress(stage):
+            path, configured = add_catalog(
+                project,
+                language,
+                domain or "",
+                lookup,
+                command.project_output(project, output),
+                locations,
+            )
     except (
         ProjectNotFoundError,
         TOMLKitError,
@@ -315,20 +400,22 @@ def add(
         OSError,
         SyntaxError,
     ) as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(1) from error
-    typer.echo(f"Created {path}")
+        raise OperationError(message(error)) from error
     if not configured:
-        typer.echo(
+        ctx.obj.warning(
             f"Not configured: include {path} in your pyproject.toml "
-            "i18n catalog files.",
-            err=True,
+            "i18n catalog files."
         )
+    ctx.obj.result(
+        {"path": str(path), "configured": configured}, f"Created {path}"
+    )
 
 
 def update(
+    ctx: typer.Context,
     locations: LocationMode = None,
     format: Output = Format.text,
+    json_output: Json = False,
     domain: Domains = None,
     language: Language = None,
     dry_run: bool = typer.Option(
@@ -344,6 +431,16 @@ def update(
         "--confirm-removal",
         help="Approve removals using the token from --dry-run.",
     ),
+    no_input: bool = typer.Option(
+        False,
+        "--no-input",
+        help="Require an approval token without prompting.",
+    ),
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
 ) -> None:
     """Write catalog changes from sources. Use --dry-run to preview."""
     if (dry_run or not no_obsolete) and confirm_removal is not None:
@@ -351,19 +448,24 @@ def update(
             "--confirm-removal requires --no-obsolete without --dry-run"
         )
     report(
+        ctx,
         "update",
-        format,
+        Format.json if json_output else format,
         domain,
         language,
         dry_run=dry_run,
         approval=confirm_removal,
         prune=no_obsolete,
         locations=locations,
+        envelope=json_output,
+        no_input=no_input,
     )
 
 
 def check(
+    ctx: typer.Context,
     format: Output = Format.text,
+    json_output: Json = False,
     domain: Domains = None,
     language: Language = None,
     release: bool = typer.Option(
@@ -376,32 +478,54 @@ def check(
         "--strict",
         help="Fail if catalogs need an update, including source locations.",
     ),
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
 ) -> None:
     """Validate sources and translations and summarize differences."""
     if release and (domain or language):
         raise typer.BadParameter(
             "--release requires the entire project; omit filters"
         )
-    report("check", format, domain, language, strict=strict, release=release)
+    report(
+        ctx,
+        "check",
+        format,
+        domain,
+        language,
+        strict=strict,
+        release=release,
+        envelope=json_output,
+    )
 
 
 def stats(
+    ctx: typer.Context,
     format: Output = Format.text,
+    json_output: Json = False,
     domain: Domains = None,
     language: Language = None,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
 ) -> None:
     """Show catalog progress, resolving ambiguous TS IDs from sources."""
-    report("stats", format, domain, language)
+    report(ctx, "stats", format, domain, language, envelope=json_output)
 
 
 def compile_catalogs(
+    ctx: typer.Context,
     output: Annotated[
         Path | None,
         typer.Option(
             "--output",
             "-o",
-            help="Project-relative staging root (default: build/PROJECT). "
-            "Filters use separate subdirectories.",
+            help="Staging root (default: build/PROJECT in the selected "
+            "project). Filters use separate subdirectories.",
         ),
     ] = None,
     domain: Domains = None,
@@ -409,12 +533,32 @@ def compile_catalogs(
     tool: str = typer.Option(
         "lrelease", "--lrelease", help="Qt lrelease executable."
     ),
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
 ) -> None:
     """Compile QM files and a translator manifest in a staging directory."""
     try:
-        project = ProjectLocator().discover()
-        delivery = StagedDelivery(project, output, domain, language)
-        root, artifacts = delivery.compile(tool)
+        command = invocation(ctx)
+        project = command.project()
+        delivery = StagedDelivery(
+            project, command.path(output), domain, language
+        )
+        with ctx.obj.progress(f"Compiling translations for {project.name}"):
+            root, artifacts = delivery.compile(tool)
+    except CommitError as error:
+        if not error.updated:
+            raise
+        paths = [str(path) for path in error.updated]
+        raise PartialFailure(
+            f"{message(error)}. Fix the output error and rerun i18n compile "
+            "with the same selection.",
+            data={"updated": paths},
+            text="\n".join(f"Updated {path}" for path in paths),
+        ) from error
     except (
         ProjectNotFoundError,
         TOMLKitError,
@@ -422,49 +566,97 @@ def compile_catalogs(
         ValueError,
         SyntaxError,
     ) as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(1) from error
-    for artifact in artifacts:
-        typer.echo(
-            f"{artifact.mode} {artifact.language}: {root / artifact.path}"
-        )
-    typer.echo(f"Manifest: {root / 'i18n/catalogs.json'}")
+        raise OperationError(message(error)) from error
+    manifest = str(root / "i18n/catalogs.json")
+    ctx.obj.result(
+        {
+            "paths": [str(root / artifact.path) for artifact in artifacts],
+            "manifest": manifest,
+        },
+        "\n".join(
+            [
+                *(
+                    f"{artifact.mode} {artifact.language}: "
+                    f"{root / artifact.path}"
+                    for artifact in artifacts
+                ),
+                f"Manifest: {manifest}",
+            ]
+        ),
+    )
 
 
 @contextmanager
-def exchange_project() -> Iterator[tuple[ProjectContext | None, Path]]:
+def exchange_project(
+    ctx: typer.Context,
+) -> Iterator[tuple[ProjectContext | None, Path]]:
     """Resolve standalone paths from the working directory outside projects."""
     try:
-        project = ProjectLocator().discover()
+        project = invocation(ctx).project()
     except ProjectNotFoundError:
         project = None
     try:
-        yield project, project.root if project else Path.cwd()
+        yield project, invocation(ctx).cwd
     except (ValueError, OSError, SyntaxError) as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(1) from error
+        raise OperationError(message(error)) from error
 
 
 def finish_exchange(
-    prepared: PreparedExchange, action: str, dry_run: bool
+    prepared: PreparedExchange,
+    action: str,
+    dry_run: bool,
+    output: CommandOutput,
 ) -> None:
     if not dry_run:
-        prepared.write()
-    for path in prepared.missing:
-        typer.echo(f"No incoming catalog for {path}")
+        try:
+            with output.progress("Writing translation catalogs"):
+                prepared.write()
+        except CommitError as error:
+            if not error.updated:
+                raise
+            paths = [str(path) for path in error.updated]
+            raise PartialFailure(
+                f"{message(error)}. Review the remaining files with "
+                "--dry-run before retrying.",
+                data={"updated": paths},
+                text="\n".join(f"{action} {path}" for path in paths),
+            ) from error
+    lines = [f"No incoming catalog for {path}" for path in prepared.missing]
+    files = []
     for file in prepared.files:
-        label = action if file.original != file.data else "No changes to"
-        state = "changed" if file.original != file.data else "unchanged"
-        if dry_run and isinstance(file, CatalogMerge) and file.summary:
-            state += "; " + ", ".join(f"{key}: {n}" for key, n in file.summary)
-        typer.echo(
-            f"{label} {file.target}"
-            if not dry_run
-            else f"Preview: {file.target} ({state})"
-        )
+        changed = file.original != file.data
+        summary = file.summary if isinstance(file, CatalogMerge) else {}
+        path = str(file.target)
+        files.append({"path": path, "changed": changed, "summary": summary})
+        lines.append(_exchange_line(path, action, dry_run, changed, summary))
+    output.result(
+        {
+            "files": files,
+            "missing": [str(path) for path in prepared.missing],
+            "dryRun": dry_run,
+        },
+        "\n".join(lines),
+    )
+
+
+def _exchange_line(
+    path: str,
+    action: str,
+    dry_run: bool,
+    changed: bool,
+    summary: dict,
+) -> str:
+    if not dry_run:
+        label = action if changed else "No changes to"
+        return f"{label} {path}"
+    state = "changed" if changed else "unchanged"
+    if summary:
+        state += "; " + ", ".join(f"{key}: {n}" for key, n in summary)
+    return f"Preview: {path} ({state})"
 
 
 def convert(
+    ctx: typer.Context,
     source: Source = None,
     target: Target = None,
     output: Annotated[
@@ -484,9 +676,15 @@ def convert(
         "--force",
         help="Replace an existing output file after validation.",
     ),
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
 ) -> None:
     """Convert SOURCE TARGET or export with --to FORMAT -o DIRECTORY."""
-    with exchange_project() as (project, root):
+    with exchange_project(ctx) as (project, root):
         if source and target is not None:
             if output or to or domain or language:
                 raise typer.BadParameter(
@@ -508,10 +706,11 @@ def convert(
                 raise ValueError("Batch exchange requires a project")
             batch = BatchExchange(project, root / output, domain, language)
             prepared = batch.convert(to, force=force)
-        finish_exchange(prepared, "Converted to", dry_run)
+        finish_exchange(prepared, "Converted to", dry_run, ctx.obj)
 
 
 def merge(
+    ctx: typer.Context,
     target: Annotated[
         Path,
         typer.Argument(
@@ -522,7 +721,7 @@ def merge(
     sources: Annotated[
         list[Path] | None,
         typer.Argument(
-            metavar="[SOURCE...]",
+            metavar="SOURCE...",
             help="One or more TS, XLIFF or PO files. Omit for batch mode.",
         ),
     ] = None,
@@ -530,9 +729,15 @@ def merge(
     dry_run: Preview = False,
     domain: Domains = None,
     language: Language = None,
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
 ) -> None:
     """Merge TARGET SOURCE... or import a batch with merge DIRECTORY."""
-    with exchange_project() as (project, root):
+    with exchange_project(ctx) as (project, root):
         if sources:
             if domain or language:
                 raise typer.BadParameter(
@@ -550,9 +755,19 @@ def merge(
                 raise ValueError("Batch exchange requires a project")
             batch = BatchExchange(project, root / target, domain, language)
             prepared = batch.merge()
-        finish_exchange(prepared, "Merged translations into", dry_run)
+        finish_exchange(prepared, "Merged translations into", dry_run, ctx.obj)
 
 
-def extract(format: Output = Format.text, domain: Domains = None) -> None:
+def extract(
+    ctx: typer.Context,
+    format: Output = Format.text,
+    domain: Domains = None,
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
+) -> None:
     """List messages and locations without reading or writing catalogs."""
-    report("extract", format, domain)
+    report(ctx, "extract", format, domain, envelope=json_output)

@@ -5,11 +5,9 @@ from pathlib import Path
 from qgsmith.features.forms.compiler import compile_forms
 from qgsmith.features.i18n.compilation.compiler import (
     Artifact,
-    Delivery,
     bundle,
     compile_project,
 )
-from qgsmith.features.i18n.model import Analysis, Location
 from qgsmith.features.project.context import ProjectContext
 from qgsmith.features.project.paths import contained_path, reject_python_cache
 
@@ -68,7 +66,11 @@ class StagedDelivery:
             publication.publish(
                 {prefix / name: data for name, data in files.items()}
             )
-        return destination.relative_to(self.project.root), artifacts
+        return (
+            destination.relative_to(self.project.root)
+            if destination.is_relative_to(self.project.root)
+            else destination
+        ), artifacts
 
     def _destination(self) -> Path:
         root = self.project.root
@@ -89,18 +91,19 @@ class StagedDelivery:
                 / ("+".join(sorted(set(self.languages or []))) or "@all")
             )
         destination = self.project.root / path
-        contained_path(self.project.root, destination)
-        if path.is_absolute() or destination.resolve() != destination:
-            raise ValueError("Choose a project-relative staging directory")
+        if not path.is_absolute():
+            contained_path(self.project.root, destination)
+        if destination.resolve() != destination:
+            raise ValueError(
+                "Choose a staging directory without symlinks or '..'"
+            )
         check_destination(destination)
         self._check_sources(destination)
         return destination
 
     def _check_file(self, destination: Path, name: Path) -> None:
         path = destination / name
-        root = self.project.root
         reject_python_cache(path)
-        contained_path(root, path)
         if path.resolve() != path or not path.is_relative_to(destination):
             raise ValueError(f"Unsafe output path: {path}")
         self._check_sources(path)
@@ -115,19 +118,4 @@ class StagedDelivery:
         if path.is_relative_to(source) and not flat_build:
             raise ValueError(
                 f"Choose a staging directory outside plugin sources: {path}"
-            )
-
-
-def check_release(project: ProjectContext, result: Analysis) -> None:
-    """Record release compilation errors on a complete analysis."""
-    if result.complete:
-        try:
-            Delivery.prepare(result).compile(project, release=True)
-            compile_forms(project, result.forms)
-        except (ValueError, OSError, SyntaxError) as error:
-            result.issue(
-                "I18N013",
-                Location("pyproject.toml"),
-                str(error),
-                "Check release coverage, original ID texts and Qt tools.",
             )

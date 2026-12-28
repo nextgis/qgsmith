@@ -16,7 +16,11 @@ from qgsmith.features.project.build_state import (
 )
 from qgsmith.features.project.context import ProjectContext
 from qgsmith.features.project.paths import reject_python_cache
-from qgsmith.infrastructure.filesystem.atomic import Replacement, commit_files
+from qgsmith.infrastructure.filesystem.atomic import (
+    CommitError,
+    Replacement,
+    commit_files,
+)
 from qgsmith.infrastructure.filesystem.locking import (
     LockError,
     UnsafeLockPath,
@@ -228,8 +232,15 @@ class BuildPublication:
     def _publish_pending(self, changes: list[Replacement]) -> None:
         for change in changes:
             change.verify()
+        published = []
         for index, change in enumerate(changes):
-            self._publish_file(self.pending / str(index), change)
+            try:
+                self._publish_file(self.pending / str(index), change)
+            except (OSError, ValueError) as error:
+                if published:
+                    raise CommitError(error, published) from error
+                raise
+            published.append(change.target)
 
     @staticmethod
     def _publish_file(staged: Path, change: Replacement) -> None:

@@ -1,13 +1,18 @@
 """Generate the qgsmith-owned portion of a project's .gitignore."""
 
 from abc import ABC, abstractmethod
+from http.client import HTTPException
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from qgsmith.infrastructure.filesystem.text import AtomicTextWriter
 
 from .managed_text import ManagedTextBlock
+
+
+class GitignoreDownloadError(RuntimeError):
+    """An upstream template could not be retrieved or decoded."""
 
 
 class GitignoreTemplateSource(ABC):
@@ -29,9 +34,14 @@ class GithubGitignoreSource(GitignoreTemplateSource):
         try:
             with urlopen(url, timeout=15) as response:  # noqa: S310 - fixed upstream URL
                 return response.read().decode("utf-8").strip()
-        except (OSError, URLError, UnicodeDecodeError) as error:
-            raise RuntimeError(
-                f"Could not download {template_name} from github/gitignore"
+        except HTTPError as error:
+            raise GitignoreDownloadError(
+                f"Could not download {template_name}: HTTP {error.code}"
+            ) from error
+        except (OSError, HTTPException, UnicodeDecodeError) as error:
+            raise GitignoreDownloadError(
+                f"Could not download {template_name} from github/gitignore: "
+                "check network access and template encoding"
             ) from error
 
 

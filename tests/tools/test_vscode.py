@@ -7,13 +7,13 @@ import pytest
 
 from qgsmith.features.project.context import ProjectContext
 from qgsmith.features.qgis.models import QgisCommand, QgisEnvironment
+from qgsmith.features.qgis.selection import QgisEnvironmentSelector
 from qgsmith.features.tools.editor import (
     PythonEditorConfiguration,
     QgisPythonEditorConfigurationFactory,
 )
 from qgsmith.features.tools.vscode import (
     ATTACH_CONFIGURATION_NAME,
-    QgisEnvironmentSelector,
     VscodeConfigurator,
 )
 from qgsmith.infrastructure.jsonc import JsoncDocument
@@ -37,9 +37,11 @@ def _python_configuration(
 ) -> PythonEditorConfiguration:
     return QgisPythonEditorConfigurationFactory(project).create(environment)
 
+
 def _p(path: str) -> str:
     """Return the platform-native string form of a POSIX test path."""
     return str(Path(path))
+
 
 def test_vscode_create_update_preserves_user_values_and_is_idempotent(
     tmp_path: Path,
@@ -95,12 +97,16 @@ def test_vscode_create_update_preserves_user_values_and_is_idempotent(
 def test_choose_environment_requires_explicit_selection_without_tty() -> None:
     environments = (_environment("/qgis-one"), _environment("/qgis-two"))
 
-    with pytest.raises(RuntimeError, match="--environment"):
-        QgisEnvironmentSelector(environments, isatty=lambda: False).select()
+    with pytest.raises(RuntimeError, match="--qgis"):
+        QgisEnvironmentSelector(environments).select()
 
     selector = QgisEnvironmentSelector(environments)
-    assert selector.select("2") == environments[1]
+    assert (
+        selector.select(choose=lambda choices: choices[1]) == environments[1]
+    )
     assert selector.select("/qgis-one") == environments[0]
+    with pytest.raises(RuntimeError, match="cancelled"):
+        selector.select(choose=lambda choices: None)
 
 
 def test_vscode_uses_workspace_root_for_flat_plugin_layout(
@@ -137,7 +143,9 @@ def test_vscode_uses_qgis_package_data_path_not_prefix(tmp_path: Path) -> None:
     )
 
     settings = json.loads(settings_path.read_text(encoding="utf-8"))
-    assert _p("/usr/share/qgis/python") in settings["python.analysis.extraPaths"]
+    assert (
+        _p("/usr/share/qgis/python") in settings["python.analysis.extraPaths"]
+    )
     assert _p("/usr/python") not in settings["python.analysis.extraPaths"]
 
 
@@ -169,6 +177,7 @@ def test_vscode_replaces_previous_qgsmith_analysis_paths(
         "${workspaceFolder}/src",
         _p("/qgis-400/python"),
     ]
+
 
 @pytest.mark.skipif(
     platform.system() == "Windows", reason="POSIX wrapper only"

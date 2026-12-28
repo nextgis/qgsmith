@@ -15,6 +15,21 @@ class ProjectNotFoundError(RuntimeError):
     """Raised when no enclosing Python project can be found."""
 
 
+def validate_package_name(name: str) -> str:
+    """Validate the single portable directory name used by plugin outputs."""
+    reason = f"Invalid plugin package name: {name!r}"
+    try:
+        path = output_path(name, "project.name")
+    except ValueError as error:
+        raise ValueError(reason) from error
+    if (
+        not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name)
+        or path.name != name
+    ):
+        raise ValueError(reason)
+    return name
+
+
 @dataclass(frozen=True)
 class ProjectContext:
     """The project root and the QGIS plugin source directory."""
@@ -28,18 +43,7 @@ class ProjectContext:
     @property
     def package_name(self) -> str:
         """Return the validated plugin directory name for filesystem use."""
-        try:
-            path = output_path(self.name, "project.name")
-        except ValueError as error:
-            raise ValueError(
-                f"Invalid plugin package name: {self.name!r}"
-            ) from error
-        if (
-            not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", self.name)
-            or path.name != self.name
-        ):
-            raise ValueError(f"Invalid plugin package name: {self.name!r}")
-        return self.name
+        return validate_package_name(self.name)
 
     def settings(self, section: str) -> dict[str, Any]:
         """Return a qgsmith settings table, validating its type."""
@@ -99,6 +103,14 @@ class ProjectContext:
 
 class ProjectLocator:
     """Locate qgsmith project contexts from a working path."""
+
+    def at(self, directory: Path) -> ProjectContext:
+        """Load exactly this project directory, without searching parents."""
+        directory = directory.resolve()
+        context = self._context_at(directory)
+        if context is None:
+            raise ProjectNotFoundError(f"No pyproject.toml in {directory}")
+        return context
 
     def discover(self, start_path: Path | None = None) -> ProjectContext:
         """Find the closest parent containing a valid ``pyproject.toml``."""
@@ -164,7 +176,8 @@ class ProjectLocator:
         matches = [
             path
             for path in dict.fromkeys((*candidates, root / "src", root))
-            if path.resolve() == path and (path / "__init__.py").is_file()
+            if path.resolve() == path
+            and (path / "__init__.py").is_file()
             and not _is_build_package(root, name, path)
         ]
         if len(matches) > 1:

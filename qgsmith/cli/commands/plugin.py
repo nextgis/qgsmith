@@ -3,62 +3,71 @@ from typing import Annotated
 
 import typer
 
+from qgsmith.cli.runtime import (
+    Color,
+    ColorOption,
+    Json,
+    LogFile,
+    LogLevel,
+    Quiet,
+    Verbose,
+    invocation,
+)
 from qgsmith.features.plugin.installer import (
     InstallOptions,
     PluginInstaller,
 )
-from qgsmith.features.project.context import ProjectLocator
-from qgsmith.features.qgis.distribution import QgisDistribution
 
 
 def install_plugin(
+    ctx: typer.Context,
     qgis: str | None = typer.Option(
         None,
         "--qgis",
-        help="QGIS distribution (default: active target from configure.json).",
+        help="QGIS path, version or distribution (default: active target).",
     ),
     output: Annotated[
         Path | None,
         typer.Option("--output", "-o", help="Install into this directory."),
     ] = None,
     editable: bool = typer.Option(
-        False, "--editable", help="Link files to the source tree."
+        False, "--editable", "-e", help="Link files to the source tree."
     ),
     force: bool = typer.Option(
-        False, "--force", help="Overwrite an existing installation."
+        False, "--force", "-f", help="Overwrite an existing installation."
     ),
-    yes: bool = typer.Option(
-        False, "--yes", "-y", help="Do not ask for confirmation."
-    ),
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
 ) -> None:
     """Install the plugin into the configured QGIS target or an output."""
-    project = ProjectLocator().discover()
-    distribution = None
-    if qgis is not None:
-        try:
-            distribution = QgisDistribution(qgis)
-        except ValueError as error:
-            raise ValueError(
-                f"Unknown QGIS distribution: {qgis!r}; expected one of: "
-                + ", ".join(item.value for item in QgisDistribution)
-            ) from error
-    path = PluginInstaller(project).install(
-        InstallOptions(
-            distribution=distribution,
-            output=output,
-            editable=editable,
-            force=force,
-            interactive=not yes,
-        )
+    command = invocation(ctx)
+    project = command.project()
+    options = InstallOptions(
+        qgis=command.qgis_selector(qgis),
+        output=command.path(output),
+        editable=editable,
+        force=force,
     )
-    typer.echo(f"Installed {project.name} to {path}")
+    ctx.obj.detail(f"Installing {project.package_name}")
+    with ctx.obj.progress("Building and installing plugin"):
+        path = PluginInstaller(project).install(options)
+    ctx.obj.success(
+        {"path": str(path), "package": project.name},
+        "Installed",
+        f"{project.name} to {path}",
+    )
 
 
 def uninstall_plugin(
+    ctx: typer.Context,
     qgis: str | None = typer.Option(
         None,
         "--qgis",
-        help="QGIS distribution (default: active target from configure.json).",
+        help="QGIS path, version or distribution (default: active target).",
     ),
     output: Annotated[
         Path | None,
@@ -67,23 +76,42 @@ def uninstall_plugin(
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Do not ask for confirmation."
     ),
+    no_input: bool = typer.Option(
+        False, "--no-input", help="Do not read input; requires --yes."
+    ),
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
 ) -> None:
     """Remove an installed plugin from the configured target or output."""
-    project = ProjectLocator().discover()
-    distribution = None
-    if qgis is not None:
-        try:
-            distribution = QgisDistribution(qgis)
-        except ValueError as error:
-            raise ValueError(
-                f"Unknown QGIS distribution: {qgis!r}; expected one of: "
-                + ", ".join(item.value for item in QgisDistribution)
-            ) from error
+    if not yes and not ctx.obj.can_prompt(no_input):
+        raise typer.BadParameter("Specify --yes to uninstall without input")
+    command = invocation(ctx)
+    project = command.project()
+
+    def approve(path: Path) -> bool:
+        if yes:
+            return True
+        return typer.confirm(
+            f"Remove {project.name} from {path}? "
+            "This deletes the installed files",
+            default=False,
+            err=True,
+        )
+
+    ctx.obj.detail(f"Checking ownership of {project.package_name}")
     path = PluginInstaller(project).uninstall(
         InstallOptions(
-            distribution=distribution,
-            output=output,
-            interactive=not yes,
-        )
+            qgis=command.qgis_selector(qgis),
+            output=command.path(output),
+        ),
+        confirm=approve,
     )
-    typer.echo(f"Removed {project.name} from {path}")
+    ctx.obj.success(
+        {"path": str(path), "package": project.name},
+        "Removed",
+        f"{project.name} from {path}",
+    )

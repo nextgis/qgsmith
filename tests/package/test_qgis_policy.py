@@ -100,8 +100,12 @@ def test_yes_cannot_consent(candidate, monkeypatch):
     monkeypatch.setattr(service, "verify_public", lambda *args: "abcdef")
     provider = Mock()
     monkeypatch.setattr(service, "prepare_qgis", provider)
-    args = ["publish", "--all", "--yes", str(artifact.path)]
+    args = ["package", "publish", "--all", "--yes", str(artifact.path)]
     runner = CliRunner()
+    monkeypatch.setattr(
+        "qgsmith.cli.runtime.Output.can_prompt",
+        lambda self, no_input: not no_input,
+    )
     result = runner.invoke(app, args, input="y\n" * 5 + "n\n")
     assert result.exit_code != 0 and "contact" in result.output
     provider.assert_not_called()
@@ -137,6 +141,50 @@ def test_failed_link_stops_before_git(candidate, monkeypatch):
     monkeypatch.setattr(source, "_get", lambda url: (404, None))
     with pytest.raises(RuntimeError, match="homepage"):
         source.verify_public(project, artifact, review)
+
+
+@pytest.mark.parametrize("unexpected", [False, True])
+def test_official_link_failure_reports_only_safe_reason(
+    candidate, monkeypatch, unexpected
+):
+    project, artifact = candidate
+    with (project.root / "pyproject.toml").open("a") as config:
+        config.write('\n[tool.qgsmith.publish.official]\nprovider="qgis"\n')
+    monkeypatch.chdir(project.root)
+    monkeypatch.setattr("tempfile.tempdir", str(project.root))
+    monkeypatch.setattr(
+        "qgsmith.cli.commands.package.check", lambda *args: artifact
+    )
+    secret = "arbitrary-link-query-secret"
+
+    def fail(url):
+        if unexpected:
+            raise RuntimeError(secret)
+        raise source.socket.gaierror(secret)
+
+    monkeypatch.setattr(source, "_get", fail)
+    run = CliRunner().invoke(
+        app,
+        [
+            "package",
+            "check",
+            "--target",
+            "official",
+            "--json",
+            "--log-file",
+            "check.log",
+            str(artifact.path),
+        ],
+    )
+    assert run.exit_code == 1 and not run.stdout
+    log = (project.root / "check.log").read_text()
+    assert secret not in run.output + log
+    assert bool(list(project.root.glob("qgsmith-*.log"))) == unexpected
+    if unexpected:
+        assert "Unexpected failure" in run.stderr
+    else:
+        assert "homepage (DNS lookup failed)" in run.stderr
+        assert "homepage (DNS lookup failed)" in log
 
 
 def test_offline_review_never_contacts_repository(candidate, monkeypatch):

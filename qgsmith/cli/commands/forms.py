@@ -1,21 +1,33 @@
 import typer
-from tomlkit.exceptions import TOMLKitError
 
-from qgsmith.features.build.staging import stage_forms
-from qgsmith.features.project.context import (
-    ProjectLocator,
-    ProjectNotFoundError,
+from qgsmith.cli.runtime import (
+    Color,
+    ColorOption,
+    Json,
+    LogFile,
+    LogLevel,
+    Quiet,
+    Verbose,
+    invocation,
 )
+from qgsmith.features.build.staging import stage_forms
 
 
-def compile_forms() -> None:
+def compile_forms(
+    ctx: typer.Context,
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
+) -> None:
     """Generate configured Python modules under build/PROJECT."""
-    try:
-        paths = stage_forms(ProjectLocator().discover())
-    except (ValueError, OSError, ProjectNotFoundError, TOMLKitError) as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(1) from error
-    if not paths:
-        typer.echo("Form compilation disabled: set tool.qgsmith.forms.files")
-    for path in paths:
-        typer.echo(path)
+    with ctx.obj.progress("Compiling forms"):
+        paths = [str(path) for path in stage_forms(invocation(ctx).project())]
+    ctx.obj.detail(f"Generated {len(paths)} form module(s)")
+    ctx.obj.result(
+        {"paths": paths},
+        "\n".join(paths)
+        or "Form compilation disabled: set tool.qgsmith.forms.files",
+    )

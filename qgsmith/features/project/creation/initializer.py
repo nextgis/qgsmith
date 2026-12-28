@@ -1,10 +1,12 @@
 """Create a minimal QGIS plugin project from scratch."""
 
+import keyword
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from qgsmith.features.project.context import validate_package_name
 from qgsmith.features.project.creation.templates import Templates
 from qgsmith.infrastructure.filesystem.text import AtomicTextWriter
 
@@ -39,14 +41,23 @@ class ProjectInitializer:
     def initialize(self, root: Path, options: CreateOptions) -> Path:
         log = options.progress or (lambda _: None)
         root = root.resolve()
-        root.mkdir(parents=True, exist_ok=True)
+        files = self._render_files(root, options)
         pyproject_path = root / "pyproject.toml"
         log(f":: Scaffolding {root}")
         if pyproject_path.exists() and not options.force:
             raise InitError(
                 f"{pyproject_path} already exists; pass --force to overwrite"
             )
-        files = self._render_files(root, options)
+        if not options.force:
+            conflict = next(
+                (path for path in files if path.exists() or path.is_symlink()),
+                None,
+            )
+            if conflict is not None:
+                raise InitError(
+                    f"{conflict} already exists; choose an empty directory "
+                    "or pass --force"
+                )
         for path in sorted(files):
             log(f"::   write {path.relative_to(root)}")
         self._writer.write_many(tuple(files.items()))
@@ -56,7 +67,7 @@ class ProjectInitializer:
     def _render_files(
         self, root: Path, options: CreateOptions
     ) -> dict[Path, str]:
-        package_name = self._package_name(options.name)
+        package_name = self.source_package_name(options.name)
         if options.layout not in ("src", "root"):
             raise InitError(
                 f"Unknown layout {options.layout!r}; use 'src' or 'root'"
@@ -100,10 +111,14 @@ class ProjectInitializer:
         return files
 
     @staticmethod
-    def _package_name(project_name: str) -> str:
+    def source_package_name(project_name: str) -> str:
         """Derive a valid Python package name from the project name."""
+        try:
+            validate_package_name(project_name)
+        except ValueError as error:
+            raise InitError(str(error)) from error
         package_name = re.sub(r"[^a-zA-Z0-9_]", "_", project_name)
-        if not package_name.isidentifier():
+        if not package_name.isidentifier() or keyword.iskeyword(package_name):
             raise InitError(
                 f"Cannot derive a Python package name from {project_name!r}"
             )

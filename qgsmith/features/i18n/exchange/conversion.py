@@ -34,8 +34,8 @@ def convert(
     )
     if process.returncode or process.stderr.strip() or not process.stdout:
         raise ValueError(
-            f"Cannot convert {source} to {target}: "
-            f"{process.stderr.decode(errors='replace')}"
+            f"Qt lconvert could not convert {source} to {target} "
+            f"(exit {process.returncode}); check the catalog and Qt tools"
         )
     output = process.stdout
     language = ""

@@ -7,6 +7,10 @@ from collections import Counter
 from pathlib import Path
 
 
+class ArchiveScanError(RuntimeError):
+    """An archive scan could not finish or reported a finding."""
+
+
 def _run(root: Path, module: str, *args: str) -> bytes:
     try:
         result = subprocess.run(
@@ -16,9 +20,9 @@ def _run(root: Path, module: str, *args: str) -> bytes:
             timeout=180,
         )
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"{module} timed out") from exc
+        raise ArchiveScanError(f"{module} timed out") from exc
     if result.returncode or result.stderr.strip():
-        raise RuntimeError(
+        raise ArchiveScanError(
             f"{module} failed; check the installation of qgsmith[check]"
         )
     return result.stdout
@@ -32,14 +36,14 @@ def scan_secrets(root: Path) -> None:
     if not report.get("plugins_used") or not isinstance(
         report.get("results"), dict
     ):
-        raise RuntimeError("Invalid detect-secrets report")
+        raise ArchiveScanError("Invalid detect-secrets report")
     issues = [
         f"{filename}:{item['line_number']} {item['type']}"
         for filename, findings in report["results"].items()
         for item in findings
     ]
     if issues:
-        raise RuntimeError("detect-secrets failed:\n" + "\n".join(issues))
+        raise ArchiveScanError("detect-secrets failed:\n" + "\n".join(issues))
 
 
 def style_report(root: Path) -> str:
@@ -53,7 +57,7 @@ def style_report(root: Path) -> str:
             "--format=%(code)s",
             ".",
         )
-    except RuntimeError as exc:
+    except ArchiveScanError as exc:
         return str(exc)
     counts = Counter(data.decode().splitlines())
     return ", ".join(f"{key}: {value}" for key, value in counts.most_common())

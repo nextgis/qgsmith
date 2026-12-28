@@ -1,3 +1,5 @@
+import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -27,7 +29,7 @@ def _environment() -> QgisEnvironment:
 def _target(profile: str = "default") -> QgisTarget:
     return QgisTarget(
         distribution="vanilla",
-        environment=_environment(),
+        command=_environment().command,
         profile=profile,
         profiles_root=Path("/profiles"),
         profile_dir=Path(f"/profiles/{profile}"),
@@ -35,57 +37,50 @@ def _target(profile: str = "default") -> QgisTarget:
     )
 
 
-def test_round_trip_preserves_targets_active_venv(tmp_path: Path) -> None:
+def test_read_legacy_configuration_preserves_targets_and_active(tmp_path):
     cache = ConfigurationCache(tmp_path)
-    configuration = Configuration(
-        targets={"vanilla": _target()},
-        active="vanilla",
-        venv=Path(".venv"),
-    )
-
-    cache.write(configuration)
-    loaded = cache.read()
-
-    assert loaded.active == "vanilla"
-    assert loaded.venv == Path(".venv")
-    assert "vanilla" in loaded.targets
-    assert loaded.targets["vanilla"].profile == "default"
-
-
-def test_discovered_round_trip(tmp_path: Path) -> None:
-    cache = ConfigurationCache(tmp_path)
-    cache.write(Configuration(discovered=(_environment(),)))
+    target = _target()
+    second = replace(_target("custom"), distribution="nextgis")
+    legacy = Configuration(
+        targets={"vanilla": target, "nextgis": second}, active="nextgis"
+    ).to_dict()
+    for value in legacy["qgis"]["targets"].values():
+        del value["command"]
+        value["environment"] = _environment().to_dict()
+    legacy["qgis"]["discovered"] = [_environment().to_dict()]
+    legacy["venv"] = ".venv"
+    cache.path.parent.mkdir()
+    cache.path.write_text(json.dumps(legacy))
 
     loaded = cache.read()
-
-    assert len(loaded.discovered) == 1
-    assert loaded.discovered[0].version == "3.40"
-
-
-def test_write_discovered_preserves_targets_and_active(
-    tmp_path: Path,
-) -> None:
-    cache = ConfigurationCache(tmp_path)
-    cache.write(
-        Configuration(targets={"vanilla": _target()}, active="vanilla")
-    )
-
-    cache.write_discovered((_environment(),))
-    loaded = cache.read()
-
-    assert "vanilla" in loaded.targets
-    assert loaded.active == "vanilla"
-    assert len(loaded.discovered) == 1
+    assert loaded.active_target == second
+    assert loaded.targets == {"vanilla": target, "nextgis": second}
+    assert json.loads(cache.path.read_text()) == legacy
+    cache.write(loaded)
+    updated = json.loads(cache.path.read_text())
+    assert "venv" not in updated and "discovered" not in updated["qgis"]
+    assert cache.read() == loaded
 
 
 def test_read_missing_raises(tmp_path: Path) -> None:
-    with pytest.raises(ConfigurationError, match="init"):
+    with pytest.raises(ConfigurationError, match="project setup"):
         ConfigurationCache(tmp_path).read()
 
 
 def test_active_target_without_targets_raises() -> None:
-    with pytest.raises(ConfigurationError, match="init"):
-        Configuration().active_target
+    with pytest.raises(ConfigurationError, match="project setup"):
+        _ = Configuration().active_target
+
+
+def test_multiple_targets_without_active_require_selection():
+    configuration = Configuration(
+        targets={
+            "vanilla": _target(),
+            "nextgis": replace(_target(), distribution="nextgis"),
+        }
+    )
+    with pytest.raises(ConfigurationError, match="--qgis"):
+        _ = configuration.active_target
 
 
 def test_invalid_json_raises(tmp_path: Path) -> None:

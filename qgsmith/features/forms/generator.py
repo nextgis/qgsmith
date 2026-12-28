@@ -37,14 +37,14 @@ def generate(data: bytes, tool: str) -> str:
     with TemporaryDirectory() as folder:
         path = Path(folder) / "form.ui"
         path.write_bytes(data)
-        result = subprocess.run(
-            [tool, str(path)], capture_output=True, encoding="utf-8"
-        )
+        result = subprocess.run([tool, str(path)], capture_output=True)
     if result.returncode:
         raise ValueError(
-            f"{tool}: {result.stderr.strip() or result.stdout.strip()}"
+            f"Qt Designer compiler failed (exit {result.returncode}); "
+            "check the form and Qt tools"
         )
-    return result.stdout
+    text = result.stdout.decode("utf-8")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 class FormCode(ast.NodeTransformer):

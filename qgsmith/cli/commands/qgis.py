@@ -1,50 +1,61 @@
 import typer
 
-from qgsmith.features.project.configuration import ConfigurationCache
-from qgsmith.features.project.context import ProjectLocator
-from qgsmith.features.qgis.discovery.providers import (
-    QgisDiscoveryProviderFactory,
+from qgsmith.cli.runtime import (
+    Color,
+    ColorOption,
+    Json,
+    LogFile,
+    LogLevel,
+    Quiet,
+    Verbose,
 )
-from qgsmith.features.qgis.probe import QgisProbe
+from qgsmith.cli.tables import Column
 from qgsmith.features.qgis.service import QgisDiscoveryService
 
 
-def detect_qgis(
-    verbose: bool = typer.Option(
-        False, "--verbose", "-v", help="Print discovery details."
-    ),
+def list_qgis(
+    ctx: typer.Context,
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
 ) -> None:
-    """Discover validated QGIS runtimes and store them in configure.json."""
-    project = ProjectLocator().discover()
-    service = QgisDiscoveryService(
-        QgisDiscoveryProviderFactory().for_current_platform(), QgisProbe()
+    """Find QGIS installations without probing runtimes or writing a cache."""
+    output = ctx.obj
+    with output.progress("Discovering QGIS installations"):
+        service = QgisDiscoveryService.for_current_platform()
+        installations = service.installations()
+    data = [
+        {
+            "executable": str(item.command.executable),
+            "type": item.environment_type.value,
+            "source": item.source,
+            "version": None,
+        }
+        for item in installations
+    ]
+    output.detail(
+        "Discovery does not run QGIS or validate its Python environment."
     )
-    report = service.discover_with_report()
-    cache = ConfigurationCache(project.root)
-    cache.write_discovered(report.environments)
-    if verbose:
-        for line in report.lines():
-            typer.echo(line)
-    if not report.environments:
-        typer.echo(f"No usable QGIS runtime found. Updated: {cache.path}")
-        if not verbose and report.failures:
-            typer.echo(
-                f"Run `qgsmith qgis detect -v` to see {len(report.failures)} "
-                "failure(s)."
-            )
-        return
-    typer.echo(
-        f"Found {len(report.environments)} validated QGIS environment(s):"
-    )
-    for index, environment in enumerate(report.environments, start=1):
-        typer.echo(
-            f"{index}. QGIS {environment.version} "
-            f"({environment.environment_type.value}, {environment.source})"
+    rows = [
+        (
+            " ".join(candidate.command.invocation()),
+            item["type"],
+            item["source"],
+            "Unknown",
         )
-        typer.echo(f"   QGIS:   {environment.command.executable}")
-        typer.echo(f"   Python: {environment.python_command.executable}")
-        typer.echo(f"   Prefix: {environment.prefix}")
-        typer.echo(f"   Plugins: {environment.standard_plugins_path}")
-        if environment.process_command is not None:
-            typer.echo(f"   Process: {environment.process_command.executable}")
-    typer.echo(f"Cache written: {cache.path}")
+        for candidate, item in zip(installations, data, strict=True)
+    ]
+    output.table(
+        data,
+        (
+            Column("Executable"),
+            Column("Type"),
+            Column("Source"),
+            Column("Version"),
+        ),
+        rows,
+        empty="No QGIS installations found in the usual system locations.",
+    )

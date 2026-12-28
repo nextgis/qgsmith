@@ -99,20 +99,52 @@ def _qt_path(prefix: str, alias: str) -> str:
     return ":/" + posixpath.normpath(f"/{prefix}/{alias}").lstrip("/")
 
 
+def is_declared_qrc_input(project: ProjectContext, target: Path) -> bool:
+    """Check QRC declarations before a prospective target exists.
+
+    A directory resource also includes new files outside hidden subpaths.
+    """
+    layout = ModuleLayout(project, "resources", "{stem}_rc.py")
+    for path in layout.inputs(".qrc", "resource file"):
+        origin = path.relative_to(project.root).as_posix()
+        root = _read_qrc(path, origin)
+        if any(
+            _includes_qrc_target(_qrc_source(path, origin, node), target)
+            for group in root
+            for node in group
+        ):
+            return True
+    return False
+
+
+def _includes_qrc_target(source: Path, target: Path) -> bool:
+    return source == target or (
+        source.is_dir()
+        and target.is_relative_to(source)
+        and not any(
+            part.startswith(".") for part in target.relative_to(source).parts
+        )
+    )
+
+
 def _qrc(
     project: ProjectContext, layout: ModuleLayout, path: Path
 ) -> Collection:
     origin = path.relative_to(project.root).as_posix()
+    entries = _qrc_entries(path, origin, _read_qrc(path, origin))
+    return Collection(
+        origin, layout.target(path.stem, path), entries, qrc=path
+    )
+
+
+def _read_qrc(path: Path, origin: str) -> ET.Element:
     try:
         root = ET.parse(path).getroot()
     except ET.ParseError as error:
         raise ValueError(f"{origin}: {error}") from error
     if root.tag != "RCC" or any(group.tag != "qresource" for group in root):
         raise ValueError(f"{origin}: expected RCC with qresource elements")
-    entries = _qrc_entries(path, origin, root)
-    return Collection(
-        origin, layout.target(path.stem, path), entries, qrc=path
-    )
+    return root
 
 
 def _qrc_entries(
@@ -137,13 +169,18 @@ def _qrc_entries(
     return tuple(seen.values())
 
 
-def _qrc_files(
-    path: Path, origin: str, group: ET.Element, node: ET.Element
-) -> list[Resource]:
+def _qrc_source(path: Path, origin: str, node: ET.Element) -> Path:
     body = (node.text or "").strip()
     if node.tag != "file" or len(node) or not body:
         raise ValueError(f"{origin}: expected a resource file path")
-    source = (path.parent / body).resolve()
+    return (path.parent / body).resolve()
+
+
+def _qrc_files(
+    path: Path, origin: str, group: ET.Element, node: ET.Element
+) -> list[Resource]:
+    source = _qrc_source(path, origin, node)
+    body = (node.text or "").strip()
     alias = posixpath.normpath(node.get("alias") or body).lstrip("/")
     while alias.startswith("../"):
         alias = alias[3:]

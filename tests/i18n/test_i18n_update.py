@@ -353,7 +353,8 @@ def test_direct_removal_plan_matches_confirmation(project, monkeypatch):
     assert not plan["vanished"] and len(plan["removed"]) == 2
     before = Path("ru.ts").read_bytes()
     monkeypatch.setattr(
-        "qgsmith.cli.commands.i18n.interactive", lambda output: True
+        "qgsmith.cli.runtime.Output.can_prompt",
+        lambda self, no_input: not no_input,
     )
     args = ["i18n", "update", "--no-obsolete"]
     rejected = CliRunner().invoke(app, args, input="n\n")
@@ -363,6 +364,25 @@ def test_direct_removal_plan_matches_confirmation(project, monkeypatch):
     assert accepted.exit_code == 0, accepted.output
     assert "0 vanished, 2 removed" in accepted.output
     assert not read_catalog(Path("ru.ts").read_bytes()).entries
+
+
+@pytest.mark.parametrize("format_args", [["--json"], ["-f", "json"]])
+def test_json_update_never_prompts(project, monkeypatch, format_args):
+    Path("main.py").write_text("")
+    monkeypatch.setattr(
+        "qgsmith.cli.commands.i18n.confirm_removal",
+        lambda *args: pytest.fail("JSON update tried to prompt"),
+    )
+    result = CliRunner().invoke(
+        app, ["i18n", "update", "--no-obsolete", *format_args], input="y\n"
+    )
+    assert result.exit_code == 1, result.output
+    assert Path("ru.ts").read_text() == TS
+    report = json.loads(result.stdout)
+    if format_args == ["--json"]:
+        assert report["schemaVersion"] == 1
+        report = report["data"]
+    assert report["updated"] == [] and not report["complete"]
 
 
 def test_remove_only_after_preview(project):
@@ -389,6 +409,70 @@ def test_outdated_confirmation_rejected(project):
     path.write_text(TS.replace("Leave me", "Changed"))
     assert update("--no-obsolete", "--confirm-removal", token).exit_code == 1
     assert "Changed" in path.read_text() and "vanished" not in path.read_text()
+
+
+def test_printed_removal_approval_is_bound_to_selected_root(
+    project, monkeypatch
+):
+    import shlex
+
+    Path("main.py").write_text("")
+    Path("pyproject.toml").write_text(
+        '[project]\nname="demo"\n[tool.qgsmith.i18n.domains.maps]\n'
+        'include=["main.py"]\nfiles=["ru.ts"]\n'
+    )
+    other = project.root.parent / "plugin B's copy"
+    other.mkdir()
+    for name in ("pyproject.toml", "main.py", "ru.ts"):
+        (other / name).write_bytes((project.root / name).read_bytes())
+    before = (other / "ru.ts").read_bytes()
+    runner = CliRunner()
+    args = [
+        "--project",
+        str(other),
+        "i18n",
+        "update",
+        "--no-obsolete",
+        "--dry-run",
+        "--locations",
+        "relative",
+        "--domain",
+        "maps",
+        "--language",
+        "ru",
+    ]
+    preview = runner.invoke(app, args)
+    assert preview.exit_code == 0, preview.output
+    copied = shlex.split(
+        next(
+            line.removeprefix("After review: ")
+            for line in preview.stdout.splitlines()
+            if line.startswith("After review: ")
+        )
+    )[1:]
+    assert copied[:2] == args[:2]
+    assert copied[:-2] == [value for value in args if value != "--dry-run"]
+    monkeypatch.setattr(
+        "qgsmith.cli.runtime.Output.can_prompt",
+        lambda self, no_input: (
+            False if no_input else pytest.fail("must not inspect stdin")
+        ),
+    )
+    assert (
+        runner.invoke(
+            app, [*args[:2], "i18n", "update", "--no-obsolete", "--no-input"]
+        ).exit_code
+        == 1
+    )
+    wrong = runner.invoke(app, ["--project", str(project.root), *copied[2:]])
+    assert wrong.exit_code == 1
+    assert (
+        Path("ru.ts").read_bytes() == before == (other / "ru.ts").read_bytes()
+    )
+    result = runner.invoke(app, copied)
+    assert result.exit_code == 0, result.output
+    assert Path("ru.ts").read_bytes() == before
+    assert not read_catalog((other / "ru.ts").read_bytes()).entries
 
 
 def test_concurrent_edit_blocks_entire_batch(project):

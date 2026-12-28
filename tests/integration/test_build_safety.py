@@ -22,6 +22,56 @@ from qgsmith.features.plugin.installer import (
 )
 from qgsmith.features.project.context import ProjectLocator
 
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("forms", "compile"),
+        ("project", "build"),
+        ("package", "build"),
+        ("plugin", "install"),
+    ],
+)
+@pytest.mark.parametrize("json_output", [False, True])
+def test_cli_reports_confirmed_partial_build_paths(
+    root, monkeypatch, command, json_output
+):
+    from qgsmith.infrastructure.filesystem.atomic import CommitError
+
+    configure(root)
+    actual = root / "build/maps/first.py"
+    missing = actual.with_name("second.py")
+
+    def fail(self, *args, **kwargs):
+        actual.parent.mkdir(parents=True, exist_ok=True)
+        actual.write_bytes(b"first result")
+        raise CommitError(OSError("injected write failure"), [actual])
+
+    monkeypatch.setattr(BuildPublication, "publish", fail)
+    if command[0] == "forms":
+        monkeypatch.setattr(
+            "qgsmith.features.build.staging.compile_forms",
+            lambda project: {
+                Path("maps/first.py"): "first",
+                Path("maps/second.py"): "second",
+            },
+        )
+    args = ["--project", str(root), *command]
+    if command[0] == "plugin":
+        args += ["-o", str(root.parent / "profile")]
+    if json_output:
+        args.append("--json")
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 3, result.output
+    assert actual.is_file() and not missing.exists()
+    if json_output:
+        assert json.loads(result.stdout)["data"]["updated"] == [str(actual)]
+    else:
+        assert f"Updated {actual}" in result.stdout
+    assert not (root / "dist/maps-0.1.0.zip").exists()
+    assert not (root.parent / "profile/maps").exists()
+
+
 CONFIG = """[project]
 name = "maps"
 version = "1"
@@ -222,7 +272,7 @@ def test_installation_rejects_unsafe_name_before_touching_destination(
     installer = PluginInstaller(project)
     with pytest.raises(InstallError, match="plugin package name"):
         getattr(installer, operation)(
-            InstallOptions(output=parent, force=True, interactive=False)
+            InstallOptions(output=parent, force=True)
         )
     before["project/pyproject.toml"] = (root / "pyproject.toml").read_bytes()
     assert tree(root.parent) == before
@@ -241,7 +291,7 @@ def test_uninstall_rejects_link_outside_selected_plugin_directory(root):
         pytest.skip("Directory symlinks unavailable")
     with pytest.raises(InstallError, match="Unsafe plugin destination"):
         PluginInstaller(configure(root)).uninstall(
-            InstallOptions(output=destination, interactive=False)
+            InstallOptions(output=destination), confirm=lambda path: True
         )
     assert link.is_symlink() and (victim / "keep.txt").exists()
 
@@ -724,13 +774,14 @@ def test_invalid_build_state_does_not_hide_sources(
     module.write_text(_TEXT_SOURCE)
     receipt = project.build_receipt(folder.parent)
     path = (
-        receipt if marker == "receipt"
+        receipt
+        if marker == "receipt"
         else receipt.with_suffix(".pending") / "index.json"
     )
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(
-        {"project": str(root), "version": version, "files": files}
-    ))
+    path.write_text(
+        json.dumps({"project": str(root), "version": version, "files": files})
+    )
 
     assert not project.is_build_package(folder)
     assert module in analyze(project).inputs
@@ -967,7 +1018,8 @@ def test_generator_rejects_python_environment_before_writing(root, operation):
     with pytest.raises((ValueError, BuildError), match="Python environment"):
         if operation in ("build", "explicit-build"):
             output = (
-                environment / "manual" if operation == "explicit-build"
+                environment / "manual"
+                if operation == "explicit-build"
                 else None
             )
             BuildDirectory(project, output).build()
@@ -975,7 +1027,8 @@ def test_generator_rejects_python_environment_before_writing(root, operation):
             stage_forms(project)
         else:
             output = (
-                Path("environment/manual") if operation == "explicit-i18n"
+                Path("environment/manual")
+                if operation == "explicit-i18n"
                 else None
             )
             StagedDelivery(project, output, None, None).compile("unneeded")

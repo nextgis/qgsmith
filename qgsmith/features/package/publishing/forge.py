@@ -10,6 +10,7 @@ from urllib.parse import quote, unquote
 from uuid import uuid4
 
 from ..validation.check import Artifact
+from .errors import PublicationError
 from .plan import Target
 
 
@@ -19,11 +20,11 @@ def _bytes(command: list[str], *, missing_ok: bool = False) -> bytes:
             command, stdin=subprocess.DEVNULL, capture_output=True, timeout=180
         )
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"{command[0]} timed out") from exc
+        raise PublicationError(f"{command[0]} timed out") from exc
     if result.returncode:
         if missing_ok and re.search(rb"\b404\b", result.stderr):
             return b""
-        raise RuntimeError(
+        raise PublicationError(
             f"{command[0]} failed; check credentials, repository and tag"
         )
     return result.stdout
@@ -39,7 +40,9 @@ def _asset(data: dict, target: Target, name: str) -> dict:
         assets = assets["links"]
     matches = [a for a in assets if a["name"] == name]
     if data["tag_name"] != target.tag or len(matches) != 1:
-        raise RuntimeError(f"{target.name}: expected one asset named {name}")
+        raise PublicationError(
+            f"{target.name}: expected one asset named {name}"
+        )
     return matches[0]
 
 
@@ -56,17 +59,17 @@ def _digest(api: list[str], prefix: str, target: Target, asset: dict) -> str:
         base = f"https://{target.repository}/uploads/"
         url = asset["url"].replace("/-/uploads/", "/uploads/", 1)
         if not url.startswith(base):
-            raise RuntimeError("Expected a GitLab project upload")
+            raise PublicationError("Expected a GitLab project upload")
         secret, _, filename = url[len(base) :].partition("/")
         if (
             not re.fullmatch(r"[a-f0-9]{32}", secret)
             or unquote(filename) != asset["name"]
         ):
-            raise RuntimeError("Unexpected GitLab upload path")
+            raise PublicationError("Unexpected GitLab upload path")
         endpoint = f"{prefix}/uploads/{secret}/{quote(asset['name'], safe='')}"
         data = _bytes([*api, endpoint])
     if not data.startswith(b"PK\x03\x04"):
-        raise RuntimeError("Expected a downloadable ZIP")
+        raise PublicationError("Expected a downloadable ZIP")
     return sha256(data).hexdigest()
 
 
@@ -82,14 +85,14 @@ def _swap_github(api, prefix, repo, target, artifact, old, read):
         _digest(api, prefix, target, new) != artifact.digest
         or read(name)["id"] != old["id"]
     ):
-        raise RuntimeError("Staged ZIP or original asset changed")
+        raise PublicationError("Staged ZIP or original asset changed")
     assets = f"{prefix}/releases/assets"
     previous = f"{assets}/{int(old['id'])}"
     current = f"{assets}/{int(new['id'])}"
     _run([*api, previous, "-X", "PATCH", "-f", f"name=previous-{suffix}.zip"])
     _run([*api, current, "-X", "PATCH", "-f", f"name={name}"])
     if read(name)["id"] != new["id"]:
-        raise RuntimeError("Unexpected replacement asset")
+        raise PublicationError("Unexpected replacement asset")
     _run([*api, previous, "-X", "DELETE"])
 
 
@@ -103,7 +106,7 @@ def _swap_gitlab(api, prefix, repo, tag, artifact, old, read, target):
         _digest(api, prefix, target, staged) != artifact.digest
         or read(artifact.path.name) != old
     ):
-        raise RuntimeError("Unexpected upload or changed GitLab release")
+        raise PublicationError("Unexpected upload or changed GitLab release")
     link = f"{prefix}/releases/{tag}/assets/links/{int(old['id'])}"
     _run([*api, link, "-X", "PUT", "-f", f"url={repo}{url}"])
 
@@ -114,7 +117,7 @@ def prepare_forge(
     github = target.provider == "github"
     cli = "gh" if github else "glab"
     if not shutil.which(cli):
-        raise RuntimeError(f"Install {cli} for {target.name}")
+        raise PublicationError(f"Install {cli} for {target.name}")
     repo = target.repository
     tag = quote(target.tag, safe="")
     if github:
@@ -146,13 +149,13 @@ def prepare_forge(
         if digest == artifact.digest:
             return None
         if not replace or data.get("immutable"):
-            raise RuntimeError(
+            raise PublicationError(
                 f"{target.name}: conflicting ZIP, SHA-256 {digest}"
             )
 
         def swap() -> None:
             if _run([*api, reference]) != original_ref:
-                raise RuntimeError("Release tag changed")
+                raise PublicationError("Release tag changed")
             if github:
                 _swap_github(api, prefix, repo, target, artifact, old, read)
             else:
@@ -160,7 +163,7 @@ def prepare_forge(
                     api, prefix, repo, tag, artifact, old, read, target
                 )
             if _digest(api, prefix, target, read(name)) != artifact.digest:
-                raise RuntimeError("Replacement checksum mismatch")
+                raise PublicationError("Replacement checksum mismatch")
 
         return swap
 
@@ -180,6 +183,6 @@ def prepare_forge(
             ]
         )
         if _digest(api, prefix, target, read(name)) != artifact.digest:
-            raise RuntimeError("Release checksum mismatch")
+            raise PublicationError("Release checksum mismatch")
 
     return upload

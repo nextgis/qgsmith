@@ -63,13 +63,17 @@ Install the development environment:
 
     uv sync
 
-Install the plugin into the default QGIS profile in editable mode:
+Select an existing QGIS installation and profile:
 
-    qgsmith install --editable
+    qgsmith project setup
+
+Install the plugin into the selected QGIS profile in editable mode:
+
+    qgsmith plugin install --editable
 
 Package a release zip for the QGIS plugin repository or CI:
 
-    qgsmith pack
+    qgsmith package build
 
 ## License
 

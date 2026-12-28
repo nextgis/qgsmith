@@ -4,7 +4,6 @@ import json
 import os
 import platform
 import subprocess
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -124,10 +123,13 @@ class QgisProbe:
         )
 
     def _probe_python(self, candidate: QgisCandidate) -> QgisEnvironment:
-        candidates = self.resolve_python_candidates(candidate.command.executable)
+        candidates = self.resolve_python_candidates(
+            candidate.command.executable
+        )
         if not candidates:
             raise QgisProbeError(
-                f"No Python executable found next to {candidate.command.executable}"
+                "No Python executable found next to "
+                f"{candidate.command.executable}"
             )
         errors: list[str] = []
         for python in candidates:
@@ -172,6 +174,7 @@ class QgisProbe:
                 command,
                 check=False,
                 capture_output=True,
+                stdin=subprocess.DEVNULL,
                 text=True,
                 timeout=30,
                 env=env,
@@ -180,7 +183,8 @@ class QgisProbe:
             raise QgisProbeError(f"Could not start Python: {error}") from error
         if result.returncode != 0:
             raise QgisProbeError(
-                result.stderr.strip() or "QGIS probe failed"
+                f"QGIS probe failed (exit {result.returncode}); "
+                "check the installation's Python environment"
             )
         probe_result = self.parse_output(result.stdout)
         return QgisEnvironment(
@@ -362,12 +366,14 @@ class QgisProbe:
         executable: Path,
         system_name: str | None = None,
     ) -> tuple[Path, Path, Path | None] | None:
-        """Locate install root, ``apps`` directory and QGIS prefix on Windows."""
+        """Locate the install root, apps and QGIS prefix on Windows."""
         system_name = system_name or platform.system()
         if system_name != "Windows":
             return None
         bin_dir = executable.parent
-        install_root = bin_dir.parent if bin_dir.name.lower() == "bin" else bin_dir
+        install_root = (
+            bin_dir.parent if bin_dir.name.lower() == "bin" else bin_dir
+        )
         apps_dir = (
             install_root
             if install_root.name.lower() == "apps"
@@ -419,6 +425,8 @@ class QgisProbe:
         if prefix is not None:
             existing_pythonpath = env.get("PYTHONPATH")
             env["PYTHONPATH"] = os.pathsep.join(
-                part for part in (str(prefix / "python"), existing_pythonpath) if part
+                part
+                for part in (str(prefix / "python"), existing_pythonpath)
+                if part
             )
         return env

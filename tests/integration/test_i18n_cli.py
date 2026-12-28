@@ -26,6 +26,36 @@ def run(*args):
     return CliRunner().invoke(app, ["i18n", *args])
 
 
+@pytest.mark.parametrize("width", [40, 80, 120])
+def test_stats_adapts_to_unicode_catalog_and_aligns_counts(
+    tmp_path, monkeypatch, width
+):
+    from rich.cells import cell_len
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COLUMNS", str(width))
+    catalog = "地図 " + "測" * 10 + ".ts"
+    Path("pyproject.toml").write_text(
+        f'[project]\nname="demo"\n[tool.qgsmith.i18n]\nfiles=["{catalog}"]\n'
+    )
+    Path("__init__.py").write_text(
+        'QCoreApplication.translate("P", "Hello")\n'
+    )
+    Path(catalog).write_text(TS)
+    result = run("stats", "--color", "never")
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert all(cell_len(line) <= width for line in lines)
+    assert catalog in result.stdout and "100.0%" in result.stdout
+    if width == 120:
+        header, row = lines
+        assert cell_len(
+            header[: header.index("Total") + len("Total")]
+        ) == cell_len(row[: row.index("1") + 1])
+    else:
+        assert "Total: 1" in lines and "Progress: 100.0%" in lines
+
+
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
@@ -277,7 +307,10 @@ files=["src/demo/demo/*.ts"]""")
     assert not (project / "de.ts").exists()
 
 
-def test_partial_commit_reports_actual_paths(project, monkeypatch):
+@pytest.mark.parametrize("format_args", [[], ["--json"], ["-f", "json"]])
+def test_partial_commit_reports_actual_paths(
+    project, monkeypatch, format_args
+):
     for language in ["de", "ru"]:
         assert run("add", language).exit_code == 0
     with Path("src/demo/main.py").open("a") as source:
@@ -290,10 +323,19 @@ def test_partial_commit_reports_actual_paths(project, monkeypatch):
         original(src, dst)
 
     monkeypatch.setattr(os, "replace", fail_second)
-    result = run("update", "-f", "json")
-    assert result.exit_code == 1
-    report = json.loads(result.stdout)
-    assert report["updated"] == [(project / "demo_de.ts").as_posix()]
+    result = run("update", *format_args)
+    assert result.exit_code == 3, result.output
+    updated = (project / "demo_de.ts").as_posix()
+    if format_args:
+        report = json.loads(result.stdout)
+        if format_args == ["--json"]:
+            report = report["data"]
+        assert report["updated"] == [updated]
+        assert not report["complete"]
+        assert "--dry-run" in report["diagnostics"][0]["fix"]
+    else:
+        assert f"Updated {updated}" in result.stdout
+        assert "--dry-run" in result.stderr
     assert "New" in (project / "demo_de.ts").read_text()
     assert "New" not in (project / "demo_ru.ts").read_text()
 
@@ -312,6 +354,29 @@ def test_compile_checks_final_paths_and_isolates_selection(project):
     assert run("compile", "-l", "ru").exit_code == 0
     assert Path("build/demo/selections/@all/ru/i18n/catalogs.json").exists()
     assert manifest.read_bytes() == before
+
+
+@qt
+def test_compile_partial_write_reports_published_files(project, monkeypatch):
+    assert run("add", "de").exit_code == 0
+    assert run("add", "ru").exit_code == 0
+    original = os.link
+
+    def fail(source, target, *args, **kwargs):
+        if Path(target).name == "demo_ru.qm":
+            raise OSError("replacement failed")
+        return original(source, target, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "link", fail)
+        result = run("compile", "--json")
+    assert result.exit_code == 3, result.output
+    data = json.loads(result.stdout)["data"]
+    assert any(Path(path).name == "demo_de.qm" for path in data["updated"])
+    assert all(Path(path).is_file() for path in data["updated"])
+    assert all(Path(path).name != "demo_ru.qm" for path in data["updated"])
+    assert "rerun i18n compile" in data["recovery"]
+    assert run("compile", "--json").exit_code == 0
 
 
 def test_merge_multiple_sources(tmp_path, monkeypatch):

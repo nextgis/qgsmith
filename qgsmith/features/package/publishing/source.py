@@ -18,37 +18,48 @@ from ..validation.check import Artifact
 from .policy import Review
 
 
+class PublicSourceError(RuntimeError):
+    """Public links or the associated Git revision could not be verified."""
+
+
+class PublicPageError(ValueError):
+    """A public link did not pass the page and redirect checks."""
+
+
 def _public_page(url: str) -> str:
     for _ in range(6):
         status, location = _get(url)
         if status == 200:
             return url
         if status not in (301, 302, 303, 307, 308) or not location:
-            break
+            raise PublicPageError(f"Public page unavailable (HTTP {status})")
         url = urljoin(url, location)
-    raise ValueError("Public page unavailable")
+    raise PublicPageError("Too many redirects for public page")
 
 
 def _get(url: str) -> tuple[int, str | None]:
-    parsed = urlsplit(url)
-    host = parsed.hostname
+    try:
+        parsed = urlsplit(url)
+        host, port = parsed.hostname, parsed.port
+    except ValueError as exc:
+        raise PublicPageError("Invalid public HTTPS URL") from exc
     if (
         parsed.scheme != "https"
         or not host
         or parsed.username is not None
-        or parsed.port not in (None, 443)
+        or port not in (None, 443)
     ):
-        raise ValueError("Expected public HTTPS URL")
+        raise PublicPageError("Expected public HTTPS URL")
     addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     if not addresses or any(
         not ipaddress.ip_address(a[4][0]).is_global for a in addresses
     ):
-        raise ValueError("Non-public address")
+        raise PublicPageError("Non-public address")
     if any(
         segment in {"login", "sign_in", "signin"}
         for segment in parsed.path.lower().split("/")
     ):
-        raise ValueError("Sign-in required")
+        raise PublicPageError("Sign-in required")
     connection = HTTPSConnection(host, timeout=12)
     try:
         path = parsed.path or "/"
@@ -89,7 +100,7 @@ def _git(root: Path, *args: str, anonymous: bool = False) -> str:
             .strip()
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        raise RuntimeError(
+        raise PublicSourceError(
             f"Git {args[0]} failed; verify checkout and public access"
         ) from exc
 
@@ -148,17 +159,27 @@ def _compare(project: ProjectContext, artifact: Artifact) -> None:
                 raise ValueError(f"Source mismatch: {relative}")
 
 
+def _verify_link(key: str, url: str) -> str:
+    try:
+        return _public_page(url)
+    except socket.gaierror as exc:
+        raise PublicSourceError(
+            f"Cannot verify public metadata link: {key} (DNS lookup failed)"
+        ) from exc
+    except (OSError, HTTPException) as exc:
+        raise PublicSourceError(
+            f"Cannot verify public metadata link: {key} (HTTPS request failed)"
+        ) from exc
+    except PublicPageError as exc:
+        raise PublicSourceError(
+            f"Cannot verify public metadata link: {key} ({exc})"
+        ) from exc
+
+
 def verify_public(
     project: ProjectContext, artifact: Artifact, review: Review
 ) -> str:
-    pages = {}
-    for key, url in review.links.items():
-        try:
-            pages[key] = _public_page(url)
-        except (OSError, HTTPException, ValueError) as exc:
-            raise RuntimeError(
-                f"Cannot verify public metadata link: {key}"
-            ) from exc
+    pages = {key: _verify_link(key, url) for key, url in review.links.items()}
     repo = pages["repository"].rstrip("/")
     if urlsplit(repo).query or urlsplit(repo).fragment:
         raise ValueError("Use a public Git repository root URL")

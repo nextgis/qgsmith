@@ -8,6 +8,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from ..validation.check import Artifact
+from .errors import PublicationError
 
 
 def _request(
@@ -20,7 +21,7 @@ def _request(
         )
         return connection.getresponse().status
     except (HTTPException, OSError) as exc:
-        raise RuntimeError("QGIS repository request failed") from exc
+        raise PublicationError("QGIS repository request failed") from exc
     finally:
         connection.close()
 
@@ -31,13 +32,17 @@ def _download_digest(version: str) -> str:
         connection.request("GET", version + "download/")
         response = connection.getresponse()
         if response.status != 200:
-            raise RuntimeError("QGIS download unavailable; check validation")
+            raise PublicationError(
+                "QGIS download unavailable; check validation"
+            )
         data = response.read(25_000_001)
         if len(data) > 25_000_000 or not data.startswith(b"PK\x03\x04"):
-            raise RuntimeError("Unexpected QGIS download; cannot compare ZIP")
+            raise PublicationError(
+                "Unexpected QGIS download; cannot compare ZIP"
+            )
         return sha256(data).hexdigest()
     except (HTTPException, OSError) as exc:
-        raise RuntimeError("Cannot verify QGIS download") from exc
+        raise PublicationError("Cannot verify QGIS download") from exc
     finally:
         connection.close()
 
@@ -46,23 +51,27 @@ def prepare_qgis(artifact: Artifact) -> Callable[[], None] | None:
     plugin = f"/plugins/{artifact.package}/"
     version = f"{plugin}version/{quote(artifact.version, safe='')}/"
     if _request(plugin) != 200:
-        raise RuntimeError("Expected an existing QGIS plugin")
+        raise PublicationError("Expected an existing QGIS plugin")
     status = _request(version)
     if status == 200:
         digest = _download_digest(version)
         if digest == artifact.digest:
             return None
-        raise RuntimeError(f"QGIS version differs; remote SHA-256: {digest}")
+        raise PublicationError(
+            f"QGIS version differs; remote SHA-256: {digest}"
+        )
     if status != 404:
-        raise RuntimeError("Could not check QGIS version")
+        raise PublicationError("Could not check QGIS version")
     token = os.environ.get("QGIS_PLUGIN_TOKEN")
     if not token:
-        raise RuntimeError("Set QGIS_PLUGIN_TOKEN to a plugin access token")
+        raise PublicationError(
+            "Set QGIS_PLUGIN_TOKEN to a plugin access token"
+        )
 
     def upload() -> None:
         payload = artifact.path.read_bytes()
         if sha256(payload).hexdigest() != artifact.digest:
-            raise RuntimeError("Archive changed after review")
+            raise PublicationError("Archive changed after review")
         boundary = uuid4().hex
         fields = (
             (
@@ -89,6 +98,6 @@ def prepare_qgis(artifact: Artifact) -> Callable[[], None] | None:
             },
         )
         if status not in (201, 302, 303) or _request(version) != 200:
-            raise RuntimeError("QGIS submission not confirmed")
+            raise PublicationError("QGIS submission not confirmed")
 
     return upload

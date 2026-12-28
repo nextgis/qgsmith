@@ -35,11 +35,11 @@ To inspect the compiled files without building a ZIP, run `qgsmith i18n compile`
 It writes QMs and the manifest under `build/maps/` for the example plugin.
 Skip this step if you only need the archive.
 
-Run `qgsmith pack` to compile the translations and build a ZIP under `dist/`.
-To validate that exact ZIP, pass its path to `qgsmith check`, for example:
+Run `qgsmith package build` to compile translations and build a ZIP under `dist/`.
+To validate that exact ZIP, pass its path to `qgsmith package check`, for example:
 
 ```bash
-qgsmith check dist/maps-0.1.0.zip
+qgsmith package check dist/maps-0.1.0.zip
 ```
 
 This runs the plugin checks, including a comparison of

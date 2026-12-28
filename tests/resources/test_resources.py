@@ -203,13 +203,10 @@ def test_duplicate_text_primaries_block_delivery(
 
 def assert_delivery_blocked(project, operation, reason):
     profile = project.root / "profile"
-    old = (
-        project.root / "dist/maps-1.zip"
-        if operation == "pack"
-        else profile / "maps/old.py"
-    )
-    old.parent.mkdir(parents=True)
-    old.write_bytes(b"original")
+    old = project.root / "dist/maps-1.zip"
+    if operation == "pack":
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"original")
     with pytest.raises(BuildError, match=reason):
         if operation == "pack":
             PluginPackager(project).pack()
@@ -217,25 +214,33 @@ def assert_delivery_blocked(project, operation, reason):
             PluginInstaller(project).install(
                 InstallOptions(
                     output=profile,
-                    force=True,
                     editable=operation == "editable",
                 )
             )
-    assert old.read_bytes() == b"original"
-    assert list(old.parent.iterdir()) == [old]
+    if operation == "pack":
+        assert old.read_bytes() == b"original"
+        assert list(old.parent.iterdir()) == [old]
+    else:
+        assert not profile.exists()
 
 
-def test_missing_resource_fails_before_replacing_plugin(project):
-    (project.source_root / "ui/icons.qrc").unlink()
+def test_missing_resource_fails_before_replacing_plugin(project, monkeypatch):
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda command, **kwargs: CompletedProcess(
+            command, 0, stdout="from PySide6 import QtCore\n"
+        ),
+    )
     output = project.root / "profile"
-    existing = output / "maps/plugin.py"
-    existing.parent.mkdir(parents=True)
-    existing.write_bytes(b"old")
+    installer = PluginInstaller(project)
+    existing = (
+        installer.install(InstallOptions(output=output)) / "ui/_icons_rc.py"
+    )
+    before = existing.read_bytes()
+    (project.source_root / "ui/icons.qrc").unlink()
     with pytest.raises(BuildError, match="No resource file"):
-        PluginInstaller(project).install(
-            InstallOptions(output=output, force=True)
-        )
-    assert existing.read_bytes() == b"old"
+        installer.install(InstallOptions(output=output, force=True))
+    assert existing.read_bytes() == before
 
 
 def _declare_actions(project):

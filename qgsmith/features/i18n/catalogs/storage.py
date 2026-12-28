@@ -54,8 +54,11 @@ class CatalogWrites:
 
     @property
     def token(self) -> str | None:
-        """Bind approval to the entire selected batch, including additions."""
+        """Bind approval to the project root and entire selected batch."""
         digest = sha256()
+        digest.update(
+            repr(("qgsmith-removal", str(self.root.resolve()))).encode()
+        )
         count = 0
         for path, snapshot, plan in self.analysis.catalogs.compared():
             removed = plan.changes.get("removed", [])

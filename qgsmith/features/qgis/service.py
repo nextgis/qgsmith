@@ -1,16 +1,19 @@
-"""Coordinate candidate discovery, validation, and cache persistence."""
+"""Coordinate fresh candidate discovery and validation."""
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Protocol
 
-from qgsmith.features.qgis.discovery.providers import QgisDiscoveryProvider
+from qgsmith.features.qgis.discovery.providers import (
+    QgisDiscoveryProvider,
+    QgisDiscoveryProviderFactory,
+)
 from qgsmith.features.qgis.models import (
     QgisCandidate,
     QgisCommand,
     QgisEnvironment,
 )
-from qgsmith.features.qgis.probe import QgisProbeError
+from qgsmith.features.qgis.probe import QgisProbe, QgisProbeError
 
 
 @dataclass(frozen=True)
@@ -59,6 +62,13 @@ class QgisDiscoveryService:
         self._providers = tuple(providers)
         self._probe = probe
 
+    @classmethod
+    def for_current_platform(cls) -> "QgisDiscoveryService":
+        """Use the platform's discovery providers and runtime probe."""
+        return cls(
+            QgisDiscoveryProviderFactory().for_current_platform(), QgisProbe()
+        )
+
     def discover_with_report(self) -> DiscoveryReport:
         candidates = self._candidates()
         process_commands = tuple(
@@ -87,6 +97,14 @@ class QgisDiscoveryService:
 
     def discover(self) -> tuple[QgisEnvironment, ...]:
         return self.discover_with_report().environments
+
+    def installations(self) -> tuple[QgisCandidate, ...]:
+        """List installation launchers without probing or persisting them."""
+        return tuple(
+            candidate
+            for candidate in self._candidates()
+            if not candidate.is_process
+        )
 
     def _candidates(self) -> list[QgisCandidate]:
         candidates: list[QgisCandidate] = []
@@ -121,9 +139,7 @@ class QgisDiscoveryService:
         try:
             environment = self._probe.probe(candidate)
         except QgisProbeError as error:
-            failures.append(
-                f"{candidate.command.executable}: {error}"
-            )
+            failures.append(f"{candidate.command.executable}: {error}")
             return
         environment = replace(
             environment,

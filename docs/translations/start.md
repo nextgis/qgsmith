@@ -13,7 +13,7 @@ You need qgsmith on Python 3.10 or later, Qt Linguist to edit translations,
 From a directory where you can create a new `maps` folder, run:
 
 ```bash
-qgsmith create maps --layout src --no-init
+qgsmith project create maps --layout src --no-setup
 cd maps
 ```
 
@@ -105,6 +105,11 @@ qgsmith i18n update
 This writes `src/maps/i18n/de.ts`. Keep this editable XML file in version
 control. Repeat the preview and update whenever the source strings change.
 
+To permanently remove inactive entries, preview with
+`qgsmith i18n update --no-obsolete --dry-run`. After reviewing the entries,
+run the printed `After review:` command. Its approval token is valid only
+for the selected project and reviewed catalog batch.
+
 ## 4. Translate two entries in Qt Linguist
 
 1. Open `src/maps/i18n/de.ts` in Qt Linguist.
@@ -131,7 +136,7 @@ finish them later. A draft can contain text and still be excluded from the build
 ## 5. Build and try the plugin
 
 ```bash
-qgsmith pack
+qgsmith package build
 ```
 
 `pack` checks the translations, compiles the button caption into a binary

@@ -4,10 +4,19 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from qgsmith.features.project.context import ProjectContext
+from qgsmith.infrastructure.filesystem.atomic import CommitError
 
 from .builder import BuildError, BuildResult, PluginBuilder
 from .destination import check_package_destination
 from .publication import BuildPublication
+
+
+class BuildCommitError(BuildError):
+    """A build failed while publishing the reported files."""
+
+    def __init__(self, error: CommitError):
+        super().__init__(str(error))
+        self.updated = error.updated
 
 
 class BuildDirectory:
@@ -26,6 +35,8 @@ class BuildDirectory:
         try:
             with self.prepared(release=release) as result:
                 return result, self.root
+        except CommitError as error:
+            raise BuildCommitError(error) from error
         except (ValueError, OSError) as error:
             raise BuildError(str(error)) from error
 

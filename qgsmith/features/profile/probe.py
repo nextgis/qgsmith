@@ -104,6 +104,7 @@ class QgisProfileProbe:
                 command,
                 check=False,
                 capture_output=True,
+                stdin=subprocess.DEVNULL,
                 text=True,
                 timeout=30,
                 env=env,
@@ -114,7 +115,8 @@ class QgisProfileProbe:
             ) from error
         if result.returncode != 0:
             raise QgisProfileError(
-                result.stderr.strip() or "QGIS profile probe failed"
+                f"QGIS profile probe failed (exit {result.returncode}); "
+                "check the selected QGIS installation"
             )
         return self.parse_output(result.stdout)
 
@@ -138,9 +140,7 @@ class QgisProfileProbe:
         return value if isinstance(value, dict) else None
 
     @staticmethod
-    def _profiles_from_value(
-        value: dict[str, object]
-    ) -> QgisProfiles | None:
+    def _profiles_from_value(value: dict[str, object]) -> QgisProfiles | None:
         raw_profiles = value.get("profiles")
         raw_root = value.get("root")
         if not isinstance(raw_profiles, list) or not isinstance(raw_root, str):

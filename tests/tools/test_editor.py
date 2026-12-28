@@ -38,6 +38,15 @@ def test_posix_wrapper_is_executable_shell_script(tmp_path: Path) -> None:
     assert wrapper.suffix == ".sh"
     assert wrapper.stat().st_mode & 0o111
     assert wrapper.read_text(encoding="utf-8").startswith("#!/bin/sh\n")
+    before = wrapper.stat()
+    QgisPythonEditorConfigurationFactory(project).create(
+        _sandbox_environment()
+    )
+    after = wrapper.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (
+        before.st_ino,
+        before.st_mtime_ns,
+    )
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows wrapper only")

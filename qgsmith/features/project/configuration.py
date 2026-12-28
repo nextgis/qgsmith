@@ -1,10 +1,10 @@
 """Persistent qgsmith configuration stored in .qgsmith/configure.json."""
 
 import json
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from qgsmith.features.qgis.models import QgisEnvironment
+from qgsmith.features.qgis.models import QgisCommand
 from qgsmith.infrastructure.filesystem.text import AtomicTextWriter
 
 
@@ -17,7 +17,7 @@ class QgisTarget:
     """One configured QGIS target (distribution + profile + paths)."""
 
     distribution: str
-    environment: QgisEnvironment
+    command: QgisCommand
     profile: str
     profiles_root: Path
     profile_dir: Path
@@ -25,7 +25,7 @@ class QgisTarget:
 
     def to_dict(self) -> dict[str, object]:
         return {
-            "environment": self.environment.to_dict(),
+            "command": self.command.to_dict(),
             "profile": self.profile,
             "profiles_root": str(self.profiles_root),
             "profile_dir": str(self.profile_dir),
@@ -36,11 +36,10 @@ class QgisTarget:
     def from_dict(
         cls, distribution: str, value: dict[str, object]
     ) -> "QgisTarget":
-        environment = value.get("environment")
-        if not isinstance(environment, dict):
-            raise ConfigurationError(
-                "configure.json qgis target has no environment"
-            )
+        command = value.get("command")
+        legacy = value.get("environment")
+        if command is None and isinstance(legacy, dict):
+            command = legacy.get("command")
         string_fields = (
             "profile",
             "profiles_root",
@@ -52,12 +51,15 @@ class QgisTarget:
                 "configure.json qgis target has invalid fields"
             )
         try:
-            parsed_environment = QgisEnvironment.from_dict(environment)
+            if isinstance(command, dict):
+                selected = QgisCommand.from_dict(command)
+            else:
+                raise ValueError("configure.json target has no QGIS command")
         except ValueError as error:
             raise ConfigurationError(str(error)) from error
         return cls(
             distribution=distribution,
-            environment=parsed_environment,
+            command=selected,
             profile=str(value["profile"]),
             profiles_root=Path(str(value["profiles_root"])),
             profile_dir=Path(str(value["profile_dir"])),
@@ -67,20 +69,34 @@ class QgisTarget:
 
 @dataclass(frozen=True)
 class Configuration:
-    """Whole configure.json: discovered QGIS, targets, active, venv."""
+    """Persist selected QGIS commands and their profile destinations only."""
 
-    discovered: tuple[QgisEnvironment, ...] = ()
     targets: dict[str, QgisTarget] = field(default_factory=dict)
     active: str | None = None
-    venv: Path | None = None
+
+    @property
+    def preferred_command(self) -> QgisCommand | None:
+        """Return the saved choice, if setup or tools can reuse it."""
+        target = (
+            self.targets.get(self.active) if self.active is not None else None
+        )
+        return target.command if target else None
 
     @property
     def active_target(self) -> QgisTarget:
         if not self.targets:
             raise ConfigurationError(
-                "No QGIS targets configured; run `qgsmith init` first"
+                "No QGIS targets configured; run `qgsmith project setup` first"
             )
-        key = self.active or next(iter(self.targets))
+        if self.active is None and len(self.targets) > 1:
+            raise ConfigurationError(
+                "Multiple configured targets; pass --qgis or run project setup"
+            )
+        key = (
+            self.active
+            if self.active is not None
+            else next(iter(self.targets))
+        )
         if key not in self.targets:
             raise ConfigurationError(
                 f"Active QGIS target '{key}' is not in configure.json"
@@ -90,17 +106,12 @@ class Configuration:
     def to_dict(self) -> dict[str, object]:
         return {
             "qgis": {
-                "discovered": [
-                    environment.to_dict()
-                    for environment in self.discovered
-                ],
                 "targets": {
                     name: target.to_dict()
                     for name, target in self.targets.items()
                 },
             },
             "active": self.active,
-            "venv": str(self.venv) if self.venv is not None else None,
         }
 
     @classmethod
@@ -108,20 +119,6 @@ class Configuration:
         qgis_value = value.get("qgis")
         if not isinstance(qgis_value, dict):
             raise ConfigurationError("configure.json has no 'qgis' object")
-        discovered_value = qgis_value.get("discovered", [])
-        if not isinstance(discovered_value, list) or not all(
-            isinstance(item, dict) for item in discovered_value
-        ):
-            raise ConfigurationError(
-                "configure.json 'discovered' must be a list of objects"
-            )
-        try:
-            discovered = tuple(
-                QgisEnvironment.from_dict(item)
-                for item in discovered_value
-            )
-        except ValueError as error:
-            raise ConfigurationError(str(error)) from error
         targets_value = qgis_value.get("targets", {})
         if not isinstance(targets_value, dict):
             raise ConfigurationError(
@@ -139,16 +136,9 @@ class Configuration:
             raise ConfigurationError(
                 "configure.json 'active' must be a string or null"
             )
-        venv = value.get("venv")
-        if venv is not None and not isinstance(venv, str):
-            raise ConfigurationError(
-                "configure.json 'venv' must be a string or null"
-            )
         return cls(
-            discovered=discovered,
             targets=targets,
             active=active,
-            venv=Path(venv) if venv else None,
         )
 
 
@@ -171,7 +161,7 @@ class ConfigurationCache:
     def read(self) -> Configuration:
         if not self.exists():
             raise ConfigurationError(
-                "No configure.json found; run `qgsmith init` first"
+                "No configure.json found; run `qgsmith project setup` first"
             )
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
@@ -191,12 +181,9 @@ class ConfigurationCache:
 
     def write(self, configuration: Configuration) -> Path:
         content = json.dumps(configuration.to_dict(), indent=2) + "\n"
-        self._writer.write(self._path, content)
+        if (
+            not self.exists()
+            or self._path.read_text(encoding="utf-8") != content
+        ):
+            self._writer.write(self._path, content)
         return self._path
-
-    def write_discovered(
-        self, environments: tuple[QgisEnvironment, ...]
-    ) -> Path:
-        """Update only the discovered list, keeping targets/active/venv."""
-        existing = self.read_or_default()
-        return self.write(replace(existing, discovered=environments))

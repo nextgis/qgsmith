@@ -306,9 +306,9 @@ def test_offline_cli(tmp_path, monkeypatch):
     monkeypatch.chdir(project.root)
     monkeypatch.delenv("QGIS_PLUGIN_TOKEN", raising=False)
     runner = CliRunner()
-    assert runner.invoke(app, ["publish"]).exit_code == 2
+    assert runner.invoke(app, ["package", "publish"]).exit_code == 2
     for action in (["check"], ["publish", "--dry-run", "--all"]):
-        result = runner.invoke(app, [*action, str(path)])
+        result = runner.invoke(app, ["package", *action, str(path)])
         assert result.exit_code == 0, result.exception
         assert "SHA-256" in result.output
     assert "owner/project" in result.output
@@ -333,3 +333,140 @@ def test_partial_failure_stops_batch(tmp_path, artifact):
     with pytest.raises(RuntimeError, match="two: publication not confirmed"):
         publish(plan(project, artifact, [], True), artifact, prepare, print)
     assert calls == [("one", artifact), ("two", artifact)]
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["remove", "replace", "remove_snapshot", "interrupt", "interrupt_json"],
+)
+def test_cli_partial_publication_keeps_verified_archive(
+    tmp_path, monkeypatch, change
+):
+    pytest.importorskip("bandit")
+    pytest.importorskip("detect_secrets")
+    from typer.testing import CliRunner
+
+    from qgsmith.cli.app import app
+    from qgsmith.features.package.packager import PluginPackager
+
+    project = _project(tmp_path)
+    (project.source_root / "plugin.py").write_text("value = 1")
+    path = PluginPackager(project).pack()
+    original = path.read_bytes()
+    with (project.root / "pyproject.toml").open("a") as config:
+        for name in ("one", "two", "three"):
+            config.write(
+                f'\n[tool.qgsmith.publish.{name}]\nprovider="github"\nrepository="owner/{name}"\n'
+            )
+    calls = []
+
+    def prepare(target, artifact, **kwargs):
+        def upload():
+            calls.append(target.name)
+            assert artifact.path.read_bytes() == original
+            if target.name == "two":
+                if change == "remove":
+                    path.unlink()
+                elif change == "remove_snapshot":
+                    artifact.path.unlink()
+                else:
+                    path.write_bytes(b"not the checked archive")
+                if change.startswith("interrupt"):
+                    raise KeyboardInterrupt
+                raise RuntimeError("network failure")
+
+        return upload
+
+    monkeypatch.chdir(project.root)
+    monkeypatch.setattr("qgsmith.cli.commands.package.prepare_target", prepare)
+    args = ["package", "publish", "--all", "-y", str(path)]
+    if change == "interrupt_json":
+        args.append("--json")
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 3, (result.output, result.exception)
+    if change == "interrupt_json":
+        import json
+
+        data = json.loads(result.stdout)["data"]
+        assert data["status"] == ["Published to one", "Not attempted: three"]
+        assert data["unconfirmed"] == "two" and data["notAttempted"] == [
+            "three"
+        ]
+        assert Path(data["verifiedZip"]).read_bytes() == original
+    else:
+        assert "Published to one" in result.stdout
+        assert "Not attempted: three" in result.stdout
+    assert "two: publication not confirmed" in result.stderr
+    from hashlib import sha256
+
+    retained = Path(result.stderr.split("Verified ZIP: ")[1].splitlines()[0])
+    assert retained != path and retained.read_bytes() == original
+    assert sha256(original).hexdigest() in result.stderr
+    assert calls == ["one", "two"]
+
+
+def test_interrupt_before_any_upload_completed_keeps_failure_code(
+    tmp_path, artifact
+):
+    project = _project(tmp_path)
+    project.qgsmith_settings["publish"] = {
+        name: {"provider": "github", "repository": f"owner/{name}"}
+        for name in ("one", "two")
+    }
+    reports = []
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    with pytest.raises(
+        RuntimeError, match="one: publication not confirmed"
+    ) as error:
+        publish(
+            plan(project, artifact, [], True),
+            artifact,
+            lambda *args: interrupt,
+            reports.append,
+        )
+    from qgsmith.features.package.publishing.service import PartialPublication
+
+    assert not isinstance(error.value, PartialPublication)
+    assert "Not attempted: two" in reports
+
+
+def test_publish_plan_is_on_prompt_stream_when_stdout_is_piped(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("bandit")
+    pytest.importorskip("detect_secrets")
+    from typer.testing import CliRunner
+
+    from qgsmith.cli.app import app
+    from qgsmith.cli.commands import package
+    from qgsmith.features.package.packager import PluginPackager
+
+    project = _project(tmp_path)
+    (project.source_root / "plugin.py").write_text("value = 1")
+    path = PluginPackager(project).pack()
+    with (project.root / "pyproject.toml").open("a") as config:
+        config.write(
+            '\n[tool.qgsmith.publish.demo]\nprovider="github"\n'
+            'repository="owner/demo"\n'
+        )
+    monkeypatch.chdir(project.root)
+    monkeypatch.setattr(
+        package.Output, "can_prompt", lambda self, no_input: not no_input
+    )
+    monkeypatch.setattr(
+        package,
+        "prepare_target",
+        lambda *args, **kwargs: pytest.fail("cancelled"),
+    )
+    run = CliRunner().invoke(
+        app, ["package", "publish", "--all", str(path)], input="n\n"
+    )
+    assert run.exit_code == 1, run.output
+    assert "SHA-256:" in run.stderr and "owner/demo" in run.stderr
+    assert run.stderr.index("owner/demo") < run.stderr.index(
+        "Publish this ZIP?"
+    )
+    assert "owner/demo" not in run.stdout
