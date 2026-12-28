@@ -1,87 +1,89 @@
-"""Read plugin-scoped metadata catalogs independently of string extraction."""
+"""Read the source fields shared by translation extraction and metadata.txt."""
 
-import subprocess
-from pathlib import Path
-from xml.etree import ElementTree
+from pathlib import Path, PureWindowsPath
+from typing import Any
 
 from qgsmith.project.context import ProjectContext
 
 from .versions import MetadataError
 
+URL_FIELDS = {
+    "Homepage": "homepage",
+    "Repository": "repository",
+    "Issues": "tracker",
+    "Documentation": "user_guide",
+    "Video": "video",
+}
+TEXT_FIELDS = {
+    "display-name": "name",
+    "description": "description",
+    "about": "about",
+    "changelog": "changelog",
+}
 
-def _qt_fields(path: Path, context: str, original: dict[str, str]) -> dict:
-    try:
-        if path.suffix.lower() == ".ts":
-            tree = ElementTree.parse(path).getroot()
-        elif path.suffix.lower() in {".xlf", ".xliff"}:
-            tree = ElementTree.fromstring(_convert_xliff(path))
-        else:
-            raise MetadataError(f"Unsupported metadata catalog: {path}")
-    except ElementTree.ParseError as exc:
-        raise MetadataError(f"Invalid TS catalog {path}: {exc}") from exc
+
+def _text(value: Any, key: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or "\n" in value
+        or "\r" in value
+    ):
+        raise MetadataError(f"Expected a non-empty single line for {key}")
+    return value.strip()
+
+
+def _file(root: Path, value: str, key: str) -> Path:
+    path = Path(_text(value, key))
+    windows = PureWindowsPath(value)
+    if windows.anchor or ".." in windows.parts or "\\" in value:
+        raise MetadataError(f"{key} requires a relative path: {value}")
+    source = root / path
+    if (
+        not source.resolve().is_relative_to(root.resolve())
+        or not source.is_file()
+    ):
+        raise MetadataError(f"Invalid or missing {key} file: {value}")
+    return path
+
+
+def _long_text(root: Path, key: str, value: Any) -> str:
+    if isinstance(value, dict) and set(value) == {"file"}:
+        path = _file(root, value["file"], key)
+        value = (root / path).read_text(encoding="utf-8-sig")
+    if not isinstance(value, str) or not value.strip():
+        raise MetadataError(f"Expected text or a file for {key}")
+    return value.strip()
+
+
+def _translated_fields(root: Path, values: dict) -> dict[str, str]:
     result = {}
-    for node in tree.findall("context"):
-        if node.findtext("name") == context:
-            _read_messages(node, original, result)
+    for key, field in TEXT_FIELDS.items():
+        if key in values:
+            if key in ("about", "changelog"):
+                result[field] = _long_text(root, key, values[key])
+            else:
+                result[field] = _text(values[key], key)
+    keywords = values.get("keywords", [])
+    if not isinstance(keywords, list):
+        raise MetadataError("keywords must be a list")
+    if keywords:
+        result["tags"] = ", ".join(_text(tag, "keywords") for tag in keywords)
+    urls = values.get("urls", {})
+    if not isinstance(urls, dict):
+        raise MetadataError("urls must be a table")
+    for key, field in URL_FIELDS.items():
+        if key in urls:
+            result[field] = _text(urls[key], key)
     return result
 
 
-def _read_messages(node, original: dict[str, str], result: dict) -> None:
-    for message in node.findall("message"):
-        key = message.findtext("comment")
-        translation = message.find("translation")
-        if translation is None or translation.get("type"):
-            continue
-        text = translation.text
-        if not text:
-            continue
-        if key in original and original[key] == message.findtext("source"):
-            result[key] = text.split(",") if key == "keywords" else text
-
-
-def _convert_xliff(path: Path) -> bytes:
-    try:
-        return subprocess.run(
-            [
-                "lconvert",
-                "-if",
-                "xlf",
-                "-i",
-                str(path),
-                "-of",
-                "ts",
-                "-o",
-                "-",
-            ],
-            check=True,
-            capture_output=True,
-        ).stdout
-    except FileNotFoundError as exc:
-        raise MetadataError(
-            "XLIFF metadata requires lconvert on PATH"
-        ) from exc
-    except subprocess.CalledProcessError as exc:
-        detail = exc.stderr.decode(errors="replace").strip()
-        raise MetadataError(f"Cannot convert {path}: {detail}") from exc
-
-
-def translations(project: ProjectContext, original: dict[str, str]) -> dict:
-    settings = project.qgsmith_settings.get("translations", {})
-    if not isinstance(settings, dict):
-        raise MetadataError("translations must be a table")
-    files = settings.get("metadata-files", {})
-    if not isinstance(files, dict):
-        raise MetadataError("translations.metadata-files must be a table")
-    context = f"{project.name}.metadata"
-    result = {}
-    for locale, filename in files.items():
-        if not isinstance(filename, str):
-            raise MetadataError("Expected a metadata catalog path")
-        path = (project.root / filename).resolve()
-        if (
-            not path.is_relative_to(project.root.resolve())
-            or not path.is_file()
-        ):
-            raise MetadataError(f"Invalid metadata catalog: {filename}")
-        result[locale] = _qt_fields(path, context, original)
-    return result
+def original_fields(project: ProjectContext) -> dict[str, str]:
+    return _translated_fields(
+        project.root,
+        {
+            **project.qgsmith_settings,
+            "urls": project.project_settings.get("urls", {}),
+            "keywords": project.project_settings.get("keywords", []),
+        },
+    )

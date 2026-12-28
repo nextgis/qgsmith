@@ -7,6 +7,7 @@ import pytest
 
 from qgsmith.features.build_cmd.metadata import MetadataError, MetadataRenderer
 from qgsmith.features.build_cmd.versions import qgis_bounds
+from qgsmith.features.i18n.compiler import analyze_delivery
 from qgsmith.features.pack.packager import PluginPackager
 from qgsmith.project.context import ProjectContext
 
@@ -135,8 +136,8 @@ def test_pack_icon_and_metadata(project, category):
 
 
 def test_locales_do_not_leak_between_plugins(project):
-    (project.root / "ru.ts").write_text(
-        """<TS><context><name>maps.metadata</name>
+    (project.source_root / "ru.ts").write_text(
+        """<TS version="2.1" language="ru"><context><name>maps.metadata</name>
 <message><source>Map</source><comment>description</comment>
 <translation>Из файла</translation></message>
 <message><source>Map details</source><comment>about</comment>
@@ -144,8 +145,8 @@ def test_locales_do_not_leak_between_plugins(project):
 </context></TS>""",
         encoding="utf-8",
     )
-    (project.root / "de.ts").write_text(
-        """<TS><context><name>maps.metadata</name>
+    (project.source_root / "de.ts").write_text(
+        """<TS version="2.1" language="de"><context><name>maps.metadata</name>
 <message><source>Map</source><comment>description</comment>
 <translation>Karte</translation></message>
 <message><source>https://example.org/maps</source><comment>urls.Homepage</comment>
@@ -158,7 +159,7 @@ def test_locales_do_not_leak_between_plugins(project):
     )
     project.qgsmith_settings.update(
         {
-            "translations": {"metadata-files": {"ru": "ru.ts", "de": "de.ts"}},
+            "i18n": {"metadata": True, "files": ["maps/*.ts"]},
             "locales": {"ru": {"description": "Карта"}},
             "urls": {
                 "ru": {
@@ -170,7 +171,10 @@ def test_locales_do_not_leak_between_plugins(project):
         }
     )
     config = ConfigParser()
-    config.read_string(MetadataRenderer().render(project))
+    result = analyze_delivery(project)
+    config.read_string(
+        MetadataRenderer().render(project, result.localized_metadata)
+    )
     general = config["general"]
     assert general["repository[fr]"] == "https://example.org/fr"
     assert general["homepage"] == "https://example.org/maps"
@@ -202,7 +206,7 @@ def test_custom_category_can_be_acknowledged(project, caplog):
 )
 @pytest.mark.parametrize("suffix", ["xlf", "xliff"])
 def test_qt_xliff_roundtrip(project, suffix):
-    ts = project.root / "ru.ts"
+    ts = project.source_root / "ru.ts"
     ts.write_text(
         """<TS version="2.1" language="ru"><context><name>maps.metadata</name>
 <message><source>Map details</source><comment>about</comment>
@@ -215,7 +219,11 @@ def test_qt_xliff_roundtrip(project, suffix):
         ["lconvert", "-i", str(ts), "-of", "xlf", "-o", str(target)],
         check=True,
     )
-    project.qgsmith_settings["translations"] = {
-        "metadata-files": {"ru": target.name}
+    project.qgsmith_settings["i18n"] = {
+        "metadata": True,
+        "files": [f"maps/{target.name}"],
     }
-    assert "about[ru]=Детали" in MetadataRenderer().render(project)
+    result = analyze_delivery(project)
+    assert "about[ru]=Детали" in MetadataRenderer().render(
+        project, result.localized_metadata
+    )

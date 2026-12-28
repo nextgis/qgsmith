@@ -5,9 +5,10 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from qgsmith.features.build_cmd.metadata import MetadataRenderer
+from qgsmith.features.forms.compiler import compile_forms
+from qgsmith.features.i18n.compiler import Delivery, analyze_delivery
 from qgsmith.project.context import ProjectContext
 
 
@@ -38,20 +39,99 @@ class PluginBuilder:
         self._project = project
         self._metadata = MetadataRenderer()
 
-    def build(self) -> BuildResult:
+    def build(self, *, release: bool = False) -> BuildResult:
         """Return the plugin mapping and rendered ``metadata.txt``."""
-        metadata = self._metadata.render(self._project)
-        translations = self._compile_translations()
+        delivery, translations = self.translations(release=release)
+        metadata = self._metadata.render(
+            self._project, delivery.localized_metadata
+        )
         mapping = self._create_mapping()
         if icon := self._project.qgsmith_settings.get("icon"):
             source = self._project.source_root / icon
             mapping[source.absolute()] = Path(self._project.name) / icon
         plugin_path = Path(self._project.name) / "metadata.txt"
         mapping[self._metadata_path()] = plugin_path
-        resources = self._compile_resources()
+        resources = self._generated_modules(delivery.analysis.forms)
         generated = resources.keys() | translations.keys()
         mapping = {k: v for k, v in mapping.items() if v not in generated}
         return BuildResult(mapping, metadata, resources, translations)
+
+    def translations(
+        self, *, release: bool
+    ) -> tuple[Delivery, dict[Path, bytes]]:
+        try:
+            delivery = analyze_delivery(self._project)
+            files = delivery.compile(self._project, release=release)
+            root = Path(self._project.name)
+            return delivery, {
+                root / path: data for path, data in files.items()
+            }
+        except (ValueError, OSError, SyntaxError) as error:
+            raise BuildError(str(error)) from error
+
+    def verify_translations(self, root: Path) -> None:
+        delivery, expected = self.translations(release=True)
+        forms = compile_forms(self._project, delivery.analysis.forms)
+        for path, code in forms.items():
+            target = root / path
+            if not target.is_file() or target.read_text("utf-8") != code:
+                raise ValueError(f"Missing or outdated form: {path}")
+        plugin = root / self._project.name
+        manifest = plugin / "i18n/catalogs.json"
+        if (
+            not expected
+            and not manifest.exists()
+            and not (
+                self._project.qgsmith_settings.get("i18n")
+                or any(plugin.rglob("*.qm"))
+            )
+        ):
+            return
+        for path, data in expected.items():
+            target = root / path
+            if not target.is_file() or target.read_bytes() != data:
+                raise ValueError(
+                    f"Missing or outdated translation artifact: {path}"
+                )
+        if manifest.is_file() and manifest.relative_to(root) not in expected:
+            raise ValueError("Unexpected translator manifest")
+        sources = self._create_sources_mapping() | self._create_data_mapping()
+        resources = self._compile_resources()
+        allowed = (
+            set(sources.values()) | set(expected) | set(resources) | set(forms)
+        )
+        for path in plugin.rglob("*"):
+            if (
+                path.suffix in {".py", ".ui", ".qm"}
+                and path.relative_to(root) not in allowed
+            ):
+                raise ValueError(f"Unexpected release file: {path.name}")
+        generated = expected.keys() | resources.keys()
+        for source, path in sources.items():
+            if path.suffix not in {".py", ".ui", ".qm"} or path in generated:
+                continue
+            target = root / path
+            if (
+                not target.is_file()
+                or target.read_bytes() != source.read_bytes()
+            ):
+                raise ValueError(f"Archive translation source differs: {path}")
+        if delivery.analysis.metadata_context:
+            text = self._metadata.render(
+                self._project, delivery.localized_metadata
+            )
+            if (plugin / "metadata.txt").read_text("utf-8") != text:
+                raise ValueError("Archive translated metadata differs")
+
+    def _generated_modules(self, extracted: set[str]) -> dict[Path, str]:
+        resources = self._compile_resources()
+        try:
+            forms = compile_forms(self._project, extracted)
+        except (ValueError, OSError) as error:
+            raise BuildError(str(error)) from error
+        if conflicts := forms.keys() & resources.keys():
+            raise BuildError(f"Form and resource module conflict: {conflicts}")
+        return resources | forms
 
     def _compile_resources(self) -> dict[Path, str]:
         settings = self._project.qgsmith_settings.get("resources", {})
@@ -188,49 +268,6 @@ class PluginBuilder:
         # the rendered text and a synthetic path that install/pack writes
         # into the staging directory.
         return self._project.root / "build" / "metadata.txt"
-
-    def _compile_translations(self) -> dict[Path, bytes]:
-        settings = self._project.qgsmith_settings.get("translations", {})
-        if not isinstance(settings, dict):
-            raise BuildError("translations must be a table")
-        patterns = settings.get("ts-files", [])
-        if not isinstance(patterns, list) or not all(
-            isinstance(pattern, str) and pattern for pattern in patterns
-        ):
-            raise BuildError("translations.ts-files must be a list of paths")
-        catalogs = {}
-        for pattern in patterns:
-            paths = sorted(self._project.root.glob(pattern))
-            if not paths:
-                raise BuildError(f"No translation file matches {pattern}")
-            for path in paths:
-                target = self._catalog_target(path)
-                if target not in catalogs:
-                    catalogs[target] = self._compile_catalog(path)
-        return catalogs
-
-    def _catalog_target(self, path: Path) -> Path:
-        root = self._project.source_root
-        if (
-            ".." in path.parts
-            or not path.is_relative_to(root)
-            or not path.resolve().is_relative_to(root.resolve())
-        ):
-            raise BuildError(f"Catalog outside plugin source: {path}")
-        return Path(self._project.name) / path.relative_to(root).with_suffix(
-            ".qm"
-        )
-
-    def _compile_catalog(self, source: Path) -> bytes:
-        # -noobsolete belongs to lupdate. lrelease omits obsolete entries.
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / source.with_suffix(".qm").name
-            self._run(
-                ["lrelease", str(source), "-qm", str(output)], "lrelease"
-            )
-            if not output.is_file() or not output.stat().st_size:
-                raise BuildError(f"lrelease produced no catalog for {source}")
-            return output.read_bytes()
 
     @staticmethod
     def _run(command: list[str], tool: str) -> str:

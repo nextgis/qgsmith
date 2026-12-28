@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile, ZipInfo
 
+from qgsmith.features.build_cmd.builder import PluginBuilder
 from qgsmith.features.build_cmd.versions import plugin_version
 from qgsmith.features.pack.packager import PluginPackager
 from qgsmith.features.scanning import scan_secrets, style_report
@@ -135,6 +136,7 @@ def check(project: ProjectContext, archive: Path | None = None) -> Artifact:
         fields = metadata["general"]
         if fields["version"] != version:
             raise ValueError("Plugin version differs from pyproject.toml")
+        PluginBuilder(project).verify_translations(root)
         _bandit(root)
         scan_secrets(root)
         style = style_report(root)

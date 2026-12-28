@@ -43,7 +43,7 @@ class PluginPackager:
                 f"{self._project.root / 'pyproject.toml'} has no "
                 "[project].version"
             )
-        build = PluginBuilder(self._project).build()
+        build = PluginBuilder(self._project).build(release=True)
         output_directory = (
             options.output
             if options.output is not None

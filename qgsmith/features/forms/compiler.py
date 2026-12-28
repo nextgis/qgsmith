@@ -1,0 +1,127 @@
+import keyword
+from pathlib import Path
+from xml.etree.ElementTree import ParseError
+
+from qgsmith.features.i18n.config import patterns, project_config
+from qgsmith.features.i18n.setup import FILES, RECEIPT, RuntimeReceipt
+from qgsmith.features.i18n.sources import domain_for
+from qgsmith.features.i18n.storage import Replacement, commit_files
+from qgsmith.project.context import ProjectContext
+
+from .generator import FormCode, generate, prepare
+
+
+def runtime_import(project: ProjectContext, form: Path) -> str:
+    domains = project_config(project).domains
+    owner = domain_for(form.relative_to(project.root).as_posix(), domains)
+    if owner is None and "" not in domains:
+        raise ValueError("ID form has no translation domain")
+    configured = domains[owner or ""].runtime
+    root = project.source_root
+    directory = project.root / configured if configured else root / "i18n"
+    if directory.resolve() != directory or not directory.is_relative_to(root):
+        raise ValueError("Invalid runtime directory")
+    receipt = directory / RECEIPT
+    if not receipt.is_file():
+        raise ValueError(f"Run qgsmith i18n setup for {directory}")
+    RuntimeReceipt.verified(
+        directory,
+        receipt.read_bytes(),
+        {n: (directory / n).read_bytes() for n in FILES},
+    )
+    package = directory.name if configured else project.name
+    if not package.isidentifier() or keyword.iskeyword(package):
+        raise ValueError(f"Invalid runtime package: {package}")
+    if not configured:
+        return f"{project.name}.i18n"
+    depth = len(form.parent.relative_to(directory.parent).parts)
+    return "." * (depth + 1) + directory.name
+
+
+def compile_form(
+    project: ProjectContext,
+    form: Path,
+    tool: str,
+    extracted: set[str] | None = None,
+) -> str:
+    try:
+        data, ids = prepare(form.read_bytes())
+        if (
+            ids
+            and extracted is not None
+            and form.relative_to(project.root).as_posix() not in extracted
+        ):
+            raise ValueError("ID form excluded from translation extraction")
+        runtime = runtime_import(project, form) if ids else None
+        return FormCode(ids).render(generate(data, tool), runtime, form.name)
+    except (OSError, ValueError, SyntaxError, ParseError) as error:
+        raise ValueError(f"{form}: {error}") from error
+
+
+def targets(project: ProjectContext, settings: dict) -> dict[Path, Path]:
+    prefix = settings.get("target-prefix", "ui_")
+    suffix = settings.get("target-suffix", "")
+    globs = patterns(settings.get("ui-files", []))
+    if not globs or not isinstance(prefix, str) or not isinstance(suffix, str):
+        raise ValueError("Expected forms.ui-files and string target affixes")
+    forms = set()
+    for pattern in globs:
+        found = set(project.root.glob(pattern))
+        if not found:
+            raise ValueError(f"No form matches {pattern}")
+        forms.update(found)
+    return {
+        module_path(project, form, prefix, suffix): form
+        for form in sorted(forms)
+    }
+
+
+def module_path(
+    project: ProjectContext, form: Path, prefix: str, suffix: str
+) -> Path:
+    if form.suffix != ".ui" or form.resolve() != form or not form.is_file():
+        raise ValueError(f"Invalid form: {form}")
+    module = f"{prefix}{form.stem}{suffix}"
+    if not module.isidentifier() or keyword.iskeyword(module):
+        raise ValueError(f"Invalid form module: {module}")
+    target = form.with_name(module + ".py")
+    if target.exists() or target.is_symlink() or module == "__init__":
+        raise ValueError(f"Form would replace plugin source: {target}")
+    return Path(project.name) / target.relative_to(project.source_root)
+
+
+def compile_forms(
+    project: ProjectContext, extracted: set[str] | None = None
+) -> dict[Path, str]:
+    settings = project.qgsmith_settings.get("forms", {})
+    if not isinstance(settings, dict) or not isinstance(
+        settings.get("compile", False), bool
+    ):
+        raise ValueError("Expected a forms table with a boolean compile flag")
+    if not settings.get("compile"):
+        return {}
+    tool = settings.get("compiler", "pyuic6")
+    if tool not in ("pyuic5", "pyuic6"):
+        raise ValueError("Expected forms.compiler = pyuic5 or pyuic6")
+    return {
+        path: compile_form(project, form, tool, extracted)
+        for path, form in targets(project, settings).items()
+    }
+
+
+def stage_forms(project: ProjectContext) -> list[Path]:
+    files = []
+    root = project.root / "build"
+    for relative, code in compile_forms(project).items():
+        path = root / relative
+        if path.resolve() != path or not path.is_relative_to(root):
+            raise ValueError(f"Unsafe output: {path}")
+        original = path.read_bytes() if path.exists() else None
+        if original is not None and not original.startswith(
+            b"# Form implementation generated by qgsmith "
+        ):
+            raise ValueError(f"Unmanaged output: {path}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        files.append(Replacement(path, original, code.encode()))
+    commit_files(files)
+    return [file.target.relative_to(project.root) for file in files]

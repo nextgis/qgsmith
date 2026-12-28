@@ -1,0 +1,297 @@
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+from typer.testing import CliRunner
+
+from qgsmith.cli.app import app
+from qgsmith.features.build_cmd.builder import BuildError, PluginBuilder
+from qgsmith.features.forms.generator import FormCode, generate, prepare
+from qgsmith.features.pack.packager import PluginPackager
+from qgsmith.project.context import ProjectLocator
+
+FORM = """<ui version="4.0" idbasedtr="true"><class>Panel</class>
+<widget class="QWidget" name="Panel">
+<property name="windowTitle"><string id="open.action">Open</string></property>
+<widget class="QLabel" name="label">
+<property name="text"><string id="open.state">Open</string></property>
+<property name="toolTip"><string notr="true">Fixed</string></property>
+</widget><widget class="QLineEdit" name="edit"/></widget></ui>"""
+
+CONFIG = """[project]
+name="demo"
+version="1.0"
+description="Demo"
+authors=[{name="Q",email="a@example.com"}]
+[tool.qgsmith]
+display-name="Demo"
+description="Demo"
+about="Translation check"
+requires-qgis=">=3.32"
+[tool.qgsmith.forms]
+compile=true
+ui-files=["src/demo/**/*.ui"]
+"""
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root = Path("src/demo")
+    (root / "shared/dialogs").mkdir(parents=True)
+    (root / "__init__.py").touch()
+    (root / "shared/__init__.py").touch()
+    (root / "shared/dialogs/panel.ui").write_text(FORM)
+    Path("pyproject.toml").write_text(CONFIG)
+    return root
+
+
+def run(*args):
+    return CliRunner().invoke(app, list(args))
+
+
+def test_excluded_id_form_blocks_release_and_pack(project):
+    Path("pyproject.toml").write_text(
+        CONFIG
+        + """
+[tool.qgsmith.i18n]
+exclude=["src/demo/shared/dialogs/**"]
+"""
+    )
+    assert run("i18n", "setup").exit_code == 0
+    result = run("i18n", "check", "--release")
+    assert result.exit_code == 1 and "panel.ui" in result.output
+    with pytest.raises(BuildError, match="panel.ui"):
+        PluginBuilder(ProjectLocator().discover()).build(release=True)
+
+
+def test_release_rejects_conflicting_form_target(project):
+    (project / "shared/dialogs/panel.ui").write_text(
+        '<ui version="4.0"><class>Panel</class>'
+        '<widget class="QWidget" name="Panel"/></ui>'
+    )
+    (project / "shared/dialogs/ui_panel.py").touch()
+    result = run("i18n", "check", "--release")
+    assert result.exit_code == 1 and "replace plugin source" in result.output
+
+
+def test_id_list_translation(project, monkeypatch):
+    if qt := os.getenv("QGSMITH_QT5_PATH"):
+        monkeypatch.setenv(
+            "PATH", qt + "/bin" + os.pathsep + os.environ["PATH"]
+        )
+        monkeypatch.setenv("PYTHONPATH", qt)
+    if not shutil.which("pyuic5"):
+        pytest.skip("Requires pyuic5")
+    data, ids = (
+        prepare(b"""<ui version="4.0" idbasedtr="true"><class>Panel</class>
+<widget class="QWidget" name="Panel"><property name="custom" stdset="0">
+<stringlist><string notr="false" id="app.item">Item</string></stringlist>
+</property></widget></ui>""")
+    )
+    code = FormCode(ids).render(
+        generate(data, "pyuic5"), "demo.i18n", "panel.ui"
+    )
+    assert "app.item" in code and "__QGSMITH_TR_" not in code
+
+
+def test_opt_in_and_conflicts(project):
+    config = Path("pyproject.toml")
+    config.write_text(CONFIG.replace("compile=true", ""))
+    assert "disabled" in run("forms", "compile").output
+    assert not Path("build").exists()
+    config.write_text(CONFIG)
+    result = run("forms", "compile")
+    assert result.exit_code == 1 and "i18n setup" in result.output
+    target = project / "shared/dialogs/ui_panel.py"
+    target.write_text("custom")
+    assert "replace plugin source" in run("forms", "compile").output
+    assert target.read_text() == "custom"
+
+
+def test_missing_id_and_unknown_output():
+    with pytest.raises(ValueError, match="Missing Designer ID"):
+        prepare(FORM.replace(' id="open.state"', "").encode())
+    _, ids = prepare(FORM.encode())
+    with pytest.raises(ValueError, match="missing translations"):
+        FormCode(ids).render(
+            "from PyQt6 import QtCore\ndef retranslateUi(): pass",
+            "demo.i18n",
+            "panel.ui",
+        )
+
+
+@pytest.mark.skipif(not shutil.which("pyuic6"), reason="Requires pyuic6")
+def test_root_runtime(project):
+    assert run("i18n", "setup").exit_code == 0
+    result = run("forms", "compile")
+    assert result.exit_code == 0, result.output
+    target = Path("build/demo/shared/dialogs/ui_panel.py")
+    assert "from demo.i18n import qtTrId" in target.read_text()
+    target.write_text("custom")
+    assert run("forms", "compile").exit_code == 1
+    assert target.read_text() == "custom"
+
+
+PROBE = """import sys
+from importlib import import_module
+from types import ModuleType
+if sys.argv[1] == '5':
+    import PyQt5
+    sys.modules['qgis'] = ModuleType('qgis')
+    core = sys.modules['qgis.core'] = ModuleType('qgis.core')
+    core.QgsApplication = core.QgsSettings = None
+    sys.modules['qgis.PyQt'] = PyQt5
+    for sub in ('QtCore','QtGui','QtWidgets'):
+        sys.modules['qgis.PyQt.'+sub] = import_module('PyQt5.'+sub)
+from qgis.PyQt import QtCore, QtWidgets
+from demo.i18n import Translations, qtTr, qtTranslate
+from demo.ui_text import Ui_Panel as Text
+from demo.shared.dialogs.ui_panel import Ui_Panel as Id
+from demo.shared.i18n import qtTrId
+from demo.shared.dialogs import ui_panel
+assert ui_panel.qtTrId is qtTrId
+app = QtWidgets.QApplication([])
+class Panel(QtWidgets.QWidget):
+    def __init__(self, form):
+        super().__init__()
+        self.ui = form()
+        self.ui.setupUi(self)
+        self.ui.edit.setText('user data')
+        self.show()
+    def changeEvent(self,event):
+        if event.type()==QtCore.QEvent.Type.LanguageChange:
+            self.ui.retranslateUi(self)
+        super().changeEvent(event)
+loader = Translations()
+from demo.objects import Child
+child = Child()
+for invalid in (Child, object()):
+    try:
+        qtTr(invalid, 'Open')
+    except TypeError:
+        pass
+    else:
+        raise AssertionError('Expected QObject instance')
+loader.load('ru')
+assert qtTr(child, '{user.title}', user=type('U',(),{'title':'ABC'}))=='ABC'
+assert qtTranslate('P','{data[x]:.{digits}f}',data={'x':1.25},digits=2)=='1.25'
+assert qtTranslate('P','literal {')=='literal {'
+assert qtTrId('files.saved', n=2, folder='tmp')=='tmp: 2 файла'
+assert child.title() == 'Открыть файл'
+assert [child.files(n) for n in (1,2,5)] == ['1 файл','2 файла','5 файлов']
+loader.load('en')
+assert qtTrId('files.saved', n=2, folder='tmp')=='2 files in tmp'
+panel, text = Panel(Id), Panel(Text)
+for lang, expected in [('en',('Open','Open','Open')),
+                       ('ru',('Открыть','Открыто','Текст')),
+                       ('en',('Open','Open','Open'))]:
+    loader.load(lang)
+    app.processEvents()
+    actual = panel.windowTitle(),panel.ui.label.text(),text.windowTitle()
+    assert actual == expected, actual
+    assert panel.property('custom') == [expected[0], 'Fixed']
+    assert panel.ui.label.toolTip() == 'Fixed'
+    assert panel.ui.edit.text() == 'user data'
+    print(QtCore.PYQT_VERSION_STR, QtCore.qVersion(), actual)
+loader.unload()
+"""
+
+
+@pytest.mark.parametrize(
+    "major,variable",
+    [("5", "QGSMITH_QT5_PYTHON"), ("6", "QGSMITH_QGIS_PYTHON")],
+)
+def test_widget_from_archive(project, tmp_path, major, variable, monkeypatch):
+    python = os.getenv(variable)
+    if not python:
+        pytest.skip(f"Set {variable} for real widget checks")
+    if major == "5" and (qt := os.getenv("QGSMITH_QT5_PATH")):
+        monkeypatch.setenv(
+            "PATH", qt + "/bin" + os.pathsep + os.environ["PATH"]
+        )
+        monkeypatch.setenv("PYTHONPATH", qt)
+        monkeypatch.setenv(
+            "QT_QPA_PLATFORM_PLUGIN_PATH", "/usr/lib/qt/plugins/platforms"
+        )
+    assert shutil.which("pyuic" + major)
+    Path("pyproject.toml").write_text(
+        CONFIG
+        + f"""compiler="pyuic{major}"
+[tool.qgsmith.i18n.domains.main]
+include=["src/demo/text.ui", "src/demo/objects.py"]
+files=["src/demo/text.ts"]
+[tool.qgsmith.i18n.domains.shared]
+include=["src/demo/shared/**"]
+runtime="src/demo/shared/i18n"
+catalogs=[{{lookup="id",files=["src/demo/shared/ids.ts"]}}]
+"""
+    )
+    (project / "objects.py").write_text("""from qgis.PyQt.QtCore import QObject
+from demo.i18n import qtTr
+class Parent(QObject):
+    def files(self, n):
+        return qtTr(obj=self, source='%n files', disambiguation='noun', n=n)
+class Child(Parent):
+    def title(self): return qtTr(self, 'Open', 'verb')
+""")
+    (project / "text.ui").write_text(
+        FORM.replace('idbasedtr="true"', 'idbasedtr="false"')
+    )
+    (project / "text.ts").write_text("""<TS version="2.1" language="ru">
+<context><name>Panel</name><message><source>Open</source>
+<translation>Текст</translation></message></context>
+<context><name>Child</name><message><source>Open</source><comment>verb</comment>
+<translation>Открыть файл</translation></message>
+<message numerus="yes"><source>%n files</source><comment>noun</comment>
+<translation><numerusform>%n файл</numerusform>
+<numerusform>%n файла</numerusform><numerusform>%n файлов</numerusform>
+</translation></message></context></TS>""")
+    original = FORM.replace(
+        '<property name="windowTitle">',
+        '<property name="custom" stdset="0"><stringlist>'
+        '<string notr="false" id="open.action">Open</string>'
+        '<string notr="true">Fixed</string></stringlist></property>'
+        '<property name="windowTitle">',
+    )
+    (project / "shared/dialogs/panel.ui").write_text(original)
+    (project / "shared/saved.py").write_text("""from .i18n import qtTrId
+#% "%n files in {folder}"
+qtTrId("files.saved", n=2, folder="tmp")""")
+    (project / "shared/ids.ts").write_text("""<TS version="2.1" language="ru">
+<context><name/><message id="files.saved" numerus="yes">
+<source>%n files in {folder}</source><translation>
+<numerusform>{folder}: %n файл</numerusform>
+<numerusform>{folder}: %n файла</numerusform>
+<numerusform>{folder}: %n файлов</numerusform>
+</translation></message></context>
+<context><name>Panel</name><message id="open.action"><source>Open</source>
+<translation>Открыть</translation></message><message id="open.state">
+<source>Open</source><translation>Открыто</translation></message></context></TS>""")
+    for args in [("i18n", "setup"), ("forms", "compile")]:
+        result = run(*args)
+        assert result.exit_code == 0, (result.output, result.exception)
+    context = ProjectLocator().discover()
+    output = tmp_path / "unpacked"
+    path = Path("demo/shared/dialogs/ui_panel.py")
+    previous = (Path("build") / path).read_bytes()
+    with ZipFile(PluginPackager(context).pack()) as archive:
+        assert archive.read(path.as_posix()) == previous
+        archive.extractall(output)
+    builder = PluginBuilder(context)
+    builder.verify_translations(output)
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    subprocess.run(
+        [python, "-c", PROBE, major], cwd=output, env=env, check=True
+    )
+    (output / path).write_text("tampered")
+    with pytest.raises(ValueError, match="outdated form"):
+        builder.verify_translations(output)
+    form = project / "shared/dialogs/panel.ui"
+    assert form.read_text() == original
+    form.write_text("<invalid>")
+    assert run("forms", "compile").exit_code == 1
+    assert (Path("build") / path).read_bytes() == previous

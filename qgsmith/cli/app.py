@@ -5,7 +5,9 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from tomlkit.exceptions import TOMLKitError
 
+from qgsmith.cli.i18n import app as i18n_app
 from qgsmith.features.check import check
 from qgsmith.features.config.configuration import ConfigurationCache
 from qgsmith.features.config.editor import QgisPythonEditorConfigurationFactory
@@ -26,6 +28,7 @@ from qgsmith.features.config.vscode import (
     QgisEnvironmentSelector,
     VscodeConfigurator,
 )
+from qgsmith.features.forms.compiler import stage_forms
 from qgsmith.features.install.installer import (
     InstallOptions,
     PluginInstaller,
@@ -50,7 +53,7 @@ from qgsmith.features.scaffold.initializer import (
     CreateOptions,
     ProjectInitializer,
 )
-from qgsmith.project.context import ProjectLocator
+from qgsmith.project.context import ProjectLocator, ProjectNotFoundError
 
 _CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
 
@@ -71,6 +74,29 @@ config_app = typer.Typer(
 )
 app.add_typer(qgis_app, name="qgis")
 app.add_typer(config_app, name="config")
+app.add_typer(i18n_app, name="i18n")
+forms_app = typer.Typer(
+    help="Compile Qt Designer forms.",
+    no_args_is_help=True,
+    context_settings=_CONTEXT_SETTINGS,
+)
+app.add_typer(forms_app, name="forms")
+
+
+@forms_app.command("compile")
+def compile_forms() -> None:
+    """Generate configured Python modules under build/PROJECT."""
+    try:
+        paths = stage_forms(ProjectLocator().discover())
+    except (ValueError, OSError, ProjectNotFoundError, TOMLKitError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+    if not paths:
+        typer.echo(
+            "Form compilation disabled: set tool.qgsmith.forms.compile = true"
+        )
+    for path in paths:
+        typer.echo(path)
 
 
 Archive = Annotated[

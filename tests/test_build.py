@@ -185,7 +185,7 @@ def test_build_reports_missing_lrelease(tmp_path: Path, monkeypatch) -> None:
     project = _project(tmp_path)
     ts = project.root / "src" / "my_plugin" / "i18n" / "ru.ts"
     ts.parent.mkdir(parents=True)
-    ts.write_text("<TS/>", encoding="utf-8")
+    ts.write_text('<TS version="2.1" language="ru"/>', encoding="utf-8")
     with_translations = ProjectContext(
         root=project.root,
         name=project.name,
@@ -193,7 +193,7 @@ def test_build_reports_missing_lrelease(tmp_path: Path, monkeypatch) -> None:
         project_settings=project.project_settings,
         qgsmith_settings={
             **project.qgsmith_settings,
-            "translations": {"ts-files": ["src/my_plugin/i18n/*.ts"]},
+            "i18n": {"files": ["src/my_plugin/i18n/*.ts"]},
         },
     )
 

@@ -2,12 +2,18 @@
 
 import logging
 import re
-from pathlib import Path, PureWindowsPath
-from typing import Any
+from pathlib import Path
 
 from qgsmith.project.context import ProjectContext
 
-from .localization import translations
+from .localization import (
+    TEXT_FIELDS,
+    URL_FIELDS,
+    _file,
+    _text,
+    _translated_fields,
+    original_fields,
+)
 from .versions import (
     MetadataError,
     plugin_dependencies,
@@ -16,19 +22,6 @@ from .versions import (
 )
 
 CATEGORIES = ("Database", "Mesh", "Raster", "Vector", "Web")
-URL_FIELDS = {
-    "Homepage": "homepage",
-    "Repository": "repository",
-    "Issues": "tracker",
-    "Documentation": "user_guide",
-    "Video": "video",
-}
-TEXT_FIELDS = {
-    "display-name": "name",
-    "description": "description",
-    "about": "about",
-    "changelog": "changelog",
-}
 FLAGS = {
     "has-processing-provider": "hasProcessingProvider",
     "has-server-interface": "server",
@@ -36,62 +29,6 @@ FLAGS = {
     "deprecated": "deprecated",
     "supports-qt6": "supportsQt6",
 }
-
-
-def _text(value: Any, key: str) -> str:
-    if (
-        not isinstance(value, str)
-        or not value.strip()
-        or "\n" in value
-        or "\r" in value
-    ):
-        raise MetadataError(f"Expected a non-empty single line for {key}")
-    return value.strip()
-
-
-def _file(root: Path, value: str, key: str) -> Path:
-    path = Path(_text(value, key))
-    windows = PureWindowsPath(value)
-    if windows.anchor or ".." in windows.parts or "\\" in value:
-        raise MetadataError(f"{key} requires a relative path: {value}")
-    source = root / path
-    if (
-        not source.resolve().is_relative_to(root.resolve())
-        or not source.is_file()
-    ):
-        raise MetadataError(f"Invalid or missing {key} file: {value}")
-    return path
-
-
-def _long_text(root: Path, key: str, value: Any) -> str:
-    if isinstance(value, dict) and set(value) == {"file"}:
-        path = _file(root, value["file"], key)
-        value = (root / path).read_text(encoding="utf-8-sig")
-    if not isinstance(value, str) or not value.strip():
-        raise MetadataError(f"Expected text or a file for {key}")
-    return value.strip()
-
-
-def _translated_fields(root: Path, values: dict) -> dict[str, str]:
-    result = {}
-    for key, field in TEXT_FIELDS.items():
-        if key in values:
-            if key in ("about", "changelog"):
-                result[field] = _long_text(root, key, values[key])
-            else:
-                result[field] = _text(values[key], key)
-    keywords = values.get("keywords", [])
-    if not isinstance(keywords, list):
-        raise MetadataError("keywords must be a list")
-    if keywords:
-        result["tags"] = ", ".join(_text(tag, "keywords") for tag in keywords)
-    urls = values.get("urls", {})
-    if not isinstance(urls, dict):
-        raise MetadataError("urls must be a table")
-    for key, field in URL_FIELDS.items():
-        if key in urls:
-            result[field] = _text(urls[key], key)
-    return result
 
 
 def _locales(project: ProjectContext, translations: dict) -> dict[str, str]:
@@ -145,11 +82,13 @@ def _ignored_checks(settings: dict) -> set[str]:
 class MetadataRenderer:
     """Use inline translations in preference to the same catalog fields."""
 
-    def render(self, project: ProjectContext) -> str:
+    def render(
+        self, project: ProjectContext, translations: dict | None = None
+    ) -> str:
         settings = project.qgsmith_settings
         data = project.project_settings
-        minimum, maximum = qgis_bounds(settings.get("requires-qgis"))
-        version = plugin_version(data.get("version"))
+        minimum, maximum = qgis_bounds(settings.get("requires-qgis", ""))
+        version = plugin_version(data.get("version", ""))
         authors = data.get("authors")
         if (
             not isinstance(authors, list)
@@ -164,16 +103,7 @@ class MetadataRenderer:
             "qgisMinimumVersion": minimum,
             "qgisMaximumVersion": maximum,
         }
-        lines.update(
-            _translated_fields(
-                project.root,
-                {
-                    **settings,
-                    "urls": data.get("urls", {}),
-                    "keywords": data.get("keywords", []),
-                },
-            )
-        )
+        lines.update(original_fields(project))
         for key in ("display-name", "description", "about"):
             if key not in settings:
                 raise MetadataError(f"Missing tool.qgsmith.{key}")
@@ -203,14 +133,7 @@ class MetadataRenderer:
                 if not isinstance(settings[key], bool):
                     raise MetadataError(f"{key} must be a boolean")
                 lines[field] = str(settings[key])
-        keys = {
-            **TEXT_FIELDS,
-            "keywords": "tags",
-        }
-        original = {
-            key: lines[field] for key, field in keys.items() if field in lines
-        }
-        lines.update(_locales(project, translations(project, original)))
+        lines.update(_locales(project, translations or {}))
         return self._serialize(lines)
 
     @staticmethod

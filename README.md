@@ -6,6 +6,7 @@
 
 ## Features
 
+- Maintain Qt translations, compile Designer forms and verify plugin archives.
 - Discover QGIS installations on Linux, macOS, and Windows.
 - Validate QGIS runtimes by running a small metadata probe inside QGIS.
 - Cache validated environments in `.qgsmith/qgis.json`.
@@ -61,7 +62,7 @@ qgsmith --help
 Create a minimal QGIS plugin skeleton:
 
 ```bash
-    qgsmith init my-plugin
+    qgsmith create my-plugin
     cd my-plugin
 ```
 
@@ -81,15 +82,14 @@ supports-qt6 = true
 icon = "assets/icon.svg"
 requires-plugins = ["Example Plugin==1.2"]
 
-[tool.qgsmith.locales.ru]
-description = "Поиск подложек."
+[tool.qgsmith.locales.de]
+description = "Basiskarten suchen."
 
-[tool.qgsmith.urls.ru]
-Homepage = "https://example.org/ru/"
+[tool.qgsmith.urls.de]
+Homepage = "https://example.org/de/"
 
-[tool.qgsmith.translations.metadata-files]
-de = "translations/de.ts"
-fr = "translations/fr.xlf"
+[tool.qgsmith.i18n]
+languages = ["de", "fr"]
 ```
 
 The first four keys are required. The documented categories are `Raster`, `Vector`,
@@ -102,20 +102,11 @@ optional `<` or `<=` upper bound. Without a maximum, the range ends at X.99.
 Each segment is 0–99. Plugin dependencies use display names, optionally with
 `==version`. Project and dependency versions follow PEP 440.
 
-Metadata translations use TS or Qt-compatible XLIFF (`.xlf`, `.xliff`, via
-`lconvert` on PATH). Preserve the context `<project.name>.metadata`, the
-original source string and the disambiguation comment containing the field
-key, e.g. `description`. File paths are project-relative. Inline values take
-precedence. Configure localized links (Homepage, Repository, Issues) in the
-`[tool.qgsmith.urls.<locale>]` table. They are excluded from translation catalogs.
-`Documentation` and `Video` in `[project.urls]` and localized URL tables
-become `user_guide` and `video`. Plugins can read them with
-`qgis.utils.pluginMetadata` using the localized key.
+## Documentation
 
-Set `ts-files = ["src/my_plugin/i18n/*.ts"]` under `[tool.qgsmith.translations]`
-to compile Qt catalogs with `lrelease` on PATH. `pack` and `install` place
-each `.qm` at the matching path inside the plugin without modifying the
-source directory. No `package-data` entry is needed for compiled catalogs.
+The [translation guide](docs/index.md) covers the i18n workflow from
+[your first translation](docs/translations/start.md) to
+[checking the packaged translations](docs/translations/release.md).
 
 `install --editable` creates file symlinks after testing support in the
 selected destination. On Windows this may require Developer Mode or symlink
@@ -378,6 +369,17 @@ qgsmith config vscode
 Configuration updates are designed to preserve unrelated user settings. Managed blocks and keys are updated in place rather than replacing entire files.
 
 ## Development
+
+Build the Sphinx guide from the repository root with Python 3.13:
+
+```bash
+uv run --no-project --python 3.13 --with-requirements docs/requirements.txt sphinx-build -W -b html docs build/docs/html
+```
+
+Open `build/docs/html/index.html`. Edit MyST Markdown in `docs/` and add new
+pages to the navigation in `docs/index.md`. Keep unfinished material in
+`docs/drafts/`, which Sphinx excludes from the build. The runtime API comes from the
+Python docstrings. Building the guide does not require QGIS.
 
 Install development dependencies and run the test suite:
 
