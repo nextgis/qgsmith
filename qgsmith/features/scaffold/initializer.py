@@ -1,7 +1,7 @@
 """Create a minimal QGIS plugin project from scratch."""
 
-from collections.abc import Callable
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,7 +20,7 @@ class CreateOptions:
     qgis_max_version: str = "4.99"
     with_tests: bool = False
     force: bool = False
-    layout: str = "src" # "src" or "root"
+    layout: str = "src"  # "src" or "root"
     progress: Callable[[str], None] | None = None
 
 
@@ -62,19 +62,16 @@ class ProjectInitializer:
                 f"Unknown layout {options.layout!r}; use 'src' or 'root'"
             )
         source = (
-            root / "src" / package_name
-            if options.layout == "src"
-            else root
+            root / "src" / package_name if options.layout == "src" else root
         )
         packages = (
-            f'["src/{package_name}"]'
-            if options.layout == "src"
-            else '["."]'
+            f'["src/{package_name}"]' if options.layout == "src" else '["."]'
         )
         pythonpath = '["src"]' if options.layout == "src" else '[".."]'
         substitutions = {
             "project_name": options.name,
             "package_name": package_name,
+            "source": source.relative_to(root).as_posix(),
             "qgis_min_version": options.qgis_min_version,
             "qgis_max_version": options.qgis_max_version,
             "packages": packages,
@@ -97,8 +94,8 @@ class ProjectInitializer:
             files[tests / "__init__.py"] = Templates.TESTS_INIT.substitute(
                 substitutions
             )
-            files[tests / "test_plugin.py"] = (
-                Templates.TEST_PLUGIN.substitute(substitutions)
+            files[tests / "test_plugin.py"] = Templates.TEST_PLUGIN.substitute(
+                substitutions
             )
         return files
 

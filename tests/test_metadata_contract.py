@@ -16,6 +16,7 @@ from qgsmith.project.context import ProjectContext
 def project(tmp_path):
     root = tmp_path / "maps"
     root.mkdir()
+    (root / "__init__.py").touch()
     return ProjectContext(
         tmp_path,
         "maps",
@@ -106,6 +107,30 @@ def test_invalid_metadata(project, key, value):
 
 
 @pytest.mark.parametrize(
+    "suffix", ["a1", "b1", "rc1", ".dev1", "", ".post1", "+local"]
+)
+def test_experimental_follows_pep440(project, suffix):
+    project.project_settings["version"] = f"1.4.0{suffix}"
+    config = ConfigParser()
+    config.read_string(MetadataRenderer().render(project))
+    assert config["general"].getboolean("experimental") == (
+        suffix in {"a1", "b1", "rc1", ".dev1"}
+    )
+
+
+def test_category_check_overrides(project):
+    project.qgsmith_settings["category"] = "Custom"
+    with pytest.raises(MetadataError, match="unknown-category"):
+        MetadataRenderer().render(project, strict=True)
+    project.qgsmith_settings["checks"] = {"error": ["unknown-category"]}
+    with pytest.raises(MetadataError, match="unknown-category"):
+        MetadataRenderer().render(project)
+    project.qgsmith_settings["checks"]["ignore"] = ["unknown-category"]
+    with pytest.raises(MetadataError, match="both ignored and errors"):
+        MetadataRenderer().render(project)
+
+
+@pytest.mark.parametrize(
     "category", ["Database", "Mesh", "Web", "Vector", "Raster"]
 )
 def test_pack_icon_and_metadata(project, category):
@@ -115,7 +140,7 @@ def test_pack_icon_and_metadata(project, category):
     )
     project.qgsmith_settings.update(
         {
-            "icon": "icon.svg",
+            "icon": "maps/icon.svg",
             "category": category,
             "changelog": {"file": "changes.txt"},
             "has-processing-provider": True,
@@ -129,6 +154,7 @@ def test_pack_icon_and_metadata(project, category):
         config.read_string(archive.read("maps/metadata.txt").decode())
     general = config["general"]
     assert general["category"] == category
+    assert general["icon"] == "icon.svg"
     assert general["server"] == "True"
     assert general["hasProcessingProvider"] == "True"
     assert general["plugin_dependencies"] == "Quick Maps==1.0,Tools"

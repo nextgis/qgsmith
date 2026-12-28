@@ -5,8 +5,10 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from qgsmith.features.build_cmd.publication import BuildPublication
 from qgsmith.features.forms.compiler import compile_forms
 from qgsmith.project.context import ProjectContext
+from qgsmith.project.paths import reject_python_cache
 
 from ._catalogs import Lookup, Snapshot
 from ._editor import empty_catalog
@@ -44,17 +46,31 @@ class StagedDelivery:
         artifacts = compile_project(
             self.project, tool, domain=self.domains, language=self.languages
         )
-        files = [
-            self._file(destination, name, data)
-            for name, data in bundle(artifacts).items()
-        ]
-        for file in files:
-            file.target.parent.mkdir(parents=True, exist_ok=True)
-        commit_files(files)
+        build = self.project.output_directory("build", "build")
+        package = build / self.project.package_name
+        if destination == package:
+            publication = BuildPublication(self.project, build)
+            prefix = destination.relative_to(build)
+        else:
+            publication = BuildPublication(
+                self.project, destination, standalone=True
+            )
+            prefix = Path()
+        files = bundle(artifacts)
+        for name in files:
+            self._check_file(destination, name)
+        with publication.locked():
+            publication.publish(
+                {prefix / name: data for name, data in files.items()}
+            )
         return destination.relative_to(self.project.root), artifacts
 
     def _destination(self) -> Path:
-        path = self.output or Path("build") / self.project.name
+        root = self.project.root
+        build = self.project.output_directory("build", "build")
+        path = (
+            self.output or build.relative_to(root) / self.project.package_name
+        )
         if self.domains or self.languages:
             if any(
                 not re.fullmatch(r"[A-Za-z0-9_-]+", name)
@@ -68,25 +84,28 @@ class StagedDelivery:
                 / ("+".join(sorted(set(self.languages or []))) or "@all")
             )
         destination = self.project.root / path
+        reject_python_cache(destination)
         safe(self.project.root, destination)
         if path.is_absolute() or destination.resolve() != destination:
             raise ValueError("Choose a project-relative staging directory")
         return destination
 
-    def _file(self, destination: Path, name: Path, data: bytes) -> Replacement:
+    def _check_file(self, destination: Path, name: Path) -> None:
         path = destination / name
         root = self.project.root
         source = self.project.source_root
+        reject_python_cache(path)
         safe(root, path)
         if path.resolve() != path or not path.is_relative_to(destination):
             raise ValueError(f"Unsafe output path: {path}")
-        flat_build = source == root and path.is_relative_to(root / "build")
+        build = self.project.output_directory("build", "build")
+        flat_build = source == root and path.is_relative_to(
+            build / self.project.name
+        )
         if path.is_relative_to(source) and not flat_build:
             raise ValueError(
                 f"Choose a staging directory outside plugin sources: {path}"
             )
-        original = path.read_bytes() if path.exists() else None
-        return Replacement(path, original, data)
 
 
 @dataclass(frozen=True)

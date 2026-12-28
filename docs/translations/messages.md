@@ -97,10 +97,14 @@ The form can supply the original for Python calls using the same ID.
 
 ```toml
 [tool.qgsmith.forms]
-compile = true
-ui-files = ["src/maps/**/*.ui"]
+files = ["src/maps/**/*.ui"]
 compiler = "pyuic6"
 ```
+
+Patterns are relative to `pyproject.toml`. By default, `settings.ui` becomes
+`ui_settings.py` in the same relative directory in the built plugin. Set
+`filename` to customize the name and `output = "generated"` to put all
+selected modules directly under `generated/` in the built plugin.
 
 Choose `pyuic5` for Qt 5. Run `qgsmith forms compile` and inspect the generated
 `retranslateUi()` in `build/maps/`. An ID form needs calls to `qtTrId` and

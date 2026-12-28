@@ -122,14 +122,7 @@ def _compare(project: ProjectContext, artifact: Artifact) -> None:
         raise ValueError("Remove tracked ZIP archives from the repository")
     metadata = f"{artifact.package}/metadata.txt"
     with ZipFile(artifact.path) as archive:
-        expected = {
-            p.as_posix()
-            for p in (
-                *build.mapping.values(),
-                *build.resources,
-                *build.translations,
-            )
-        }
+        expected = {p.as_posix() for p in build.paths()}
         actual = {m.filename for m in archive.infolist() if not m.is_dir()}
         if expected != actual:
             raise ValueError(
@@ -145,9 +138,7 @@ def _compare(project: ProjectContext, artifact: Artifact) -> None:
             != build.metadata.splitlines()
         ):
             raise ValueError("ZIP metadata differs from project metadata")
-        for source, dest in build.mapping.items():
-            if dest.as_posix() == metadata:
-                continue
+        for dest, source in build.mapping.items():
             relative = source.resolve().relative_to(project.root).as_posix()
             if (
                 relative not in tracked

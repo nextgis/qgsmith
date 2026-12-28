@@ -3,7 +3,6 @@
 import io
 import os
 import tokenize
-from fnmatch import fnmatchcase
 from pathlib import Path
 
 from qgsmith.features.build_cmd.localization import (
@@ -11,11 +10,12 @@ from qgsmith.features.build_cmd.localization import (
     original_fields,
 )
 from qgsmith.project.context import ProjectContext
+from qgsmith.project.paths import matches
 
 from ._inputs import INPUT_ERRORS, safe
 from ._python import ID_MARKERS, MARKERS, Analyzer
 from ._symbols import Index
-from .config import Configuration, Domain, patterns
+from .config import Configuration, Domain
 from .model import Analysis, Location, Message
 from .setup import FILES, RECEIPT, RuntimeReceipt
 from .xml import DesignerForm
@@ -42,22 +42,33 @@ class SourceIndex:
             ".pytest_cache",
             ".ruff_cache",
             ".opencode",
+            ".qgsmith",
             "node_modules",
         }
     )
 
-    def __init__(self, project: ProjectContext, config: Configuration):
+    def __init__(
+        self,
+        project: ProjectContext,
+        config: Configuration,
+        *,
+        output: Path | None = None,
+    ):
         self.project = project
         self.config = config
         self.root = project.root
         self.source = project.source_root
-        excluded = project.qgsmith_settings.get("exclude-files", [])
-        self.exclude = patterns(excluded) + config.exclude
+        self.outputs = {
+            project.output_directory("build", "build") / project.name,
+            output / project.name if output is not None else self.source,
+        } - {self.source}
+        self.exclude = project.source_exclusions() + config.exclude
 
     def extract(self, result: Analysis, domain: list[str] | None) -> None:
         """Populate the analysis, keeping diagnostics from unreadable files."""
         index = Index()
-        paths = self._paths(index)
+        paths = self._paths(index, result.inputs)
+        result.inputs.update(paths)
         self._assign(result, paths)
         if self.config.metadata_domain is not None:
             self._metadata(result, self.config.metadata_domain)
@@ -96,12 +107,17 @@ class SourceIndex:
 
     def _visit(self, folder: Path) -> bool:
         relative = folder.relative_to(self.root).as_posix() + "/"
-        if folder.name in self._ignored or matches(relative, self.exclude):
+        if (
+            folder in self.outputs
+            or folder.name in self._ignored
+            or matches(relative, self.exclude)
+            or self.project.is_build_package(folder)
+        ):
             return False
         safe(self.root, folder)
         return True
 
-    def _paths(self, index: Index) -> list[Path]:
+    def _paths(self, index: Index, inputs: set[Path]) -> list[Path]:
         def fail(error: OSError) -> None:
             raise error
 
@@ -113,26 +129,12 @@ class SourceIndex:
                 folders.clear()
                 continue
             if RECEIPT in files:
-                self._runtime(index, folder)
+                inputs.update(self._runtime(index, folder))
                 files = [name for name in files if name not in FILES]
             folders[:] = sorted(n for n in folders if self._visit(folder / n))
             candidates = (folder / n for n in sorted(files))
             paths.update(p for p in candidates if self._selected(p))
-        return sorted(paths - self._generated())
-
-    def _generated(self) -> set[Path]:
-        resources = self.project.qgsmith_settings.get("resources", {})
-        if not isinstance(resources, dict):
-            raise ValueError("Expected resources table")
-        generated = set()
-        for pattern in patterns(resources.get("qrc-files", [])):
-            for qrc in self.root.glob(pattern):
-                safe(self.root, qrc)
-                prefix = resources.get("target-prefix", "")
-                suffix = resources.get("target-suffix", "")
-                name = f"{prefix}{qrc.stem}{suffix}.py"
-                generated.add(qrc.with_name(name))
-        return generated
+        return sorted(paths)
 
     def _metadata(self, result: Analysis, domain: str) -> None:
         context = f"{self.project.name}.metadata"
@@ -164,7 +166,7 @@ class SourceIndex:
             return
         index.module(module, path, text)
 
-    def _runtime(self, index: Index, directory: Path) -> None:
+    def _runtime(self, index: Index, directory: Path) -> list[Path]:
         module = self._module(directory / "__init__.py")
         data = {name: (directory / name).read_bytes() for name in FILES}
         receipt = (directory / RECEIPT).read_bytes()
@@ -174,6 +176,7 @@ class SourceIndex:
             owner = module if marker in ID_MARKERS else "qgis.PyQt.QtCore"
             bindings[marker] = f"{owner}.{marker}"
         index.runtime(module, bindings)
+        return [directory / name for name in (*FILES, RECEIPT)]
 
     def _assign(self, result: Analysis, paths: list[Path]) -> None:
         domains = self.config.domains
@@ -187,15 +190,6 @@ class SourceIndex:
         for name in domains:
             if name not in result.source_domains.values():
                 raise ValueError(f"No source files for domain {name}")
-
-
-def matches(path: str, globs: list[str]) -> bool:
-    return any(
-        fnmatchcase(path, g)
-        or ("**/" in g and fnmatchcase(path, g.replace("**/", "")))
-        or path.startswith(g.rstrip("/*") + "/")
-        for g in globs
-    )
 
 
 def domain_for(path: str, domains: dict[str, Domain]) -> str | None:

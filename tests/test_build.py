@@ -4,6 +4,7 @@ import pytest
 
 from qgsmith.features.build_cmd.builder import BuildError, PluginBuilder
 from qgsmith.features.build_cmd.metadata import MetadataError, MetadataRenderer
+from qgsmith.features.build_cmd.output import BuildDirectory
 from qgsmith.project.context import ProjectContext
 
 
@@ -119,8 +120,8 @@ def test_build_maps_python_sources_under_plugin_name(
 
     plugin_init = project.source_root / "__init__.py"
     plugin_module = project.source_root / "plugin.py"
-    assert result.mapping[plugin_init] == Path("my-plugin") / "__init__.py"
-    assert result.mapping[plugin_module] == Path("my-plugin") / "plugin.py"
+    assert result.mapping[Path("my-plugin/__init__.py")] == plugin_init
+    assert result.mapping[Path("my-plugin/plugin.py")] == plugin_module
     assert "name=my-plugin" in result.metadata
     assert "version=0.1.0" in result.metadata
 
@@ -130,7 +131,7 @@ def test_build_includes_readme_and_license(tmp_path: Path) -> None:
 
     result = PluginBuilder(project).build()
 
-    values = set(result.mapping.values())
+    values = set(result.mapping)
     assert Path("my-plugin") / "README.md" in values
     assert Path("my-plugin") / "LICENSE" in values
 
@@ -154,7 +155,7 @@ def test_build_excludes_files_matching_exclude_patterns(
 
     result = PluginBuilder(with_exclusions).build()
 
-    assert generated.absolute() not in result.mapping
+    assert generated.absolute() not in result.mapping.values()
 
 
 def test_build_includes_package_data(tmp_path: Path) -> None:
@@ -169,16 +170,43 @@ def test_build_includes_package_data(tmp_path: Path) -> None:
         project_settings=project.project_settings,
         qgsmith_settings={
             **project.qgsmith_settings,
-            "package-data": {"my_plugin.icons": ["*.svg"]},
+            "build": {
+                "files": [
+                    {
+                        "source": "src/my_plugin/icons/icon.svg",
+                        "target": "icons/icon.svg",
+                    }
+                ]
+            },
         },
     )
 
     result = PluginBuilder(with_data).build()
 
-    values = set(result.mapping.values())
-    # package-data lives inside the package directory, mirroring the
-    # layout under src/, so the plugin path keeps the package name.
-    assert Path("my-plugin") / "my_plugin" / "icons" / "icon.svg" in values
+    assert (
+        result.mapping[Path("my-plugin/icons/icon.svg")] == icons / "icon.svg"
+    )
+
+
+def test_build_collision_reports_both_sources_and_preserves_output(tmp_path):
+    project = _project(tmp_path)
+    output = BuildDirectory(project).build()[1] / "my-plugin"
+    before = (output / "metadata.txt").read_bytes()
+    forms = []
+    for folder in ("a", "b"):
+        form = project.source_root / folder / "settings.ui"
+        form.parent.mkdir()
+        form.touch()
+        forms.append(form.relative_to(tmp_path).as_posix())
+    project.qgsmith_settings["forms"] = {"output": "generated", "files": forms}
+
+    with pytest.raises(BuildError) as failure:
+        BuildDirectory(project).build()
+    message = str(failure.value)
+    assert "generated/ui_settings.py" in message
+    assert all(origin in message for origin in forms)
+    assert (output / "metadata.txt").read_bytes() == before
+    assert not (output / "generated").exists()
 
 
 def test_build_reports_missing_lrelease(tmp_path: Path, monkeypatch) -> None:
@@ -254,7 +282,7 @@ def test_build_excludes_tests_for_root_layout(tmp_path: Path) -> None:
 
     result = PluginBuilder(project).build()
 
-    values = set(result.mapping.values())
+    values = set(result.mapping)
     assert Path("my-plugin") / "tests" / "__init__.py" not in values
     assert Path("my-plugin") / "tests" / "test_plugin.py" not in values
     assert Path("my-plugin") / "__init__.py" in values

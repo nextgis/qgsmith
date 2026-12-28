@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
+from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.etree.ElementTree import ParseError
 
@@ -296,6 +297,7 @@ class Analysis:
     domains: dict[str, dict[Key, Message]] = field(default_factory=dict)
     source_domains: dict[str, str] = field(default_factory=dict)
     forms: set[str] = field(default_factory=set)
+    inputs: set[Path] = field(default_factory=set)
     id_owners: dict[str, str] = field(default_factory=dict)
     diagnostics: list[Diagnostic] = field(default_factory=list)
     source_language: str = "en"

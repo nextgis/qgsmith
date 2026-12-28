@@ -1,7 +1,6 @@
 """Validate the actual release archive without importing the plugin."""
 
 import json
-import re
 import stat
 import subprocess
 import sys
@@ -98,9 +97,8 @@ def _bandit(root: Path) -> None:
 
 
 def validate_identity(project: ProjectContext) -> str:
-    version = plugin_version(project.project_settings.get("version"))
-    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", project.name):
-        raise ValueError("Invalid plugin package name")
+    version = plugin_version(project.project_settings.get("version", ""))
+    _ = project.package_name
     return version
 
 

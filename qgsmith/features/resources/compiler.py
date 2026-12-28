@@ -1,0 +1,217 @@
+import os
+import posixpath
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from xml.etree import ElementTree as ET
+
+from qgsmith.project.context import ProjectContext
+from qgsmith.project.modules import ModuleLayout
+from qgsmith.project.paths import input_files, relative_path
+
+
+@dataclass(frozen=True)
+class Resource:
+    """A Qt resource entry with physical and virtual paths."""
+
+    source: Path
+    qt_path: str
+
+
+@dataclass(frozen=True)
+class Collection:
+    """An existing QRC or an in-memory collection declared in TOML."""
+
+    origin: str
+    target: Path
+    entries: tuple[Resource, ...]
+    qrc: Path | None = None
+    xml: bytes = b""
+
+    def compile(self) -> str:
+        """Run rcc; generated XML is removed even if compilation fails."""
+        if self.qrc is not None:
+            return self._run(self.qrc)
+        with TemporaryDirectory(prefix="qgsmith-rcc-") as temporary:
+            path = Path(temporary) / "collection.qrc"
+            path.write_bytes(self.xml)
+            return self._run(path)
+
+    def _run(self, path: Path) -> str:
+        try:
+            result = subprocess.run(
+                ["rcc", "-g", "python", "--compress-algo", "zlib", str(path)],
+                check=True,
+                capture_output=True,
+                encoding="utf-8",
+                # Qt otherwise embeds input mtimes in the resource tree.
+                env={**os.environ, "SOURCE_DATE_EPOCH": "1"},
+            )
+        except FileNotFoundError as error:
+            raise ValueError(
+                "rcc is not available on PATH; install Qt tools"
+            ) from error
+        except subprocess.CalledProcessError as error:
+            detail = (error.stderr or error.stdout or "").strip()
+            raise ValueError(f"{self.origin}: rcc failed: {detail}") from error
+        code, count = re.subn(
+            r"^from (?:PySide[26]|PyQt[56]) import QtCore$",
+            "from qgis.PyQt import QtCore",
+            result.stdout,
+            flags=re.MULTILINE,
+        )
+        if count != 1:
+            raise ValueError(f"Unexpected rcc Python output for {self.origin}")
+        compile(code, self.origin, "exec")
+        return code
+
+
+def collections(project: ProjectContext) -> list[Collection]:
+    """Read both resource models and reject duplicate virtual Qt paths."""
+    layout = ModuleLayout(project, "resources", "{stem}_rc.py")
+    configured = layout.settings.get("collections", [])
+    if not isinstance(configured, list):
+        raise ValueError("resources.collections must be an array of tables")
+    result = [
+        _qrc(project, layout, path)
+        for path in layout.inputs(".qrc", "resource file")
+    ]
+    result.extend(
+        _declared(project, layout, index, item)
+        for index, item in enumerate(configured, start=1)
+    )
+    paths = {}
+    for collection in result:
+        for entry in collection.entries:
+            origin = f"{collection.origin} ({entry.source})"
+            previous = paths.setdefault(entry.qt_path, (collection, origin))
+            if previous[0] is not collection:
+                raise ValueError(
+                    f"Duplicate Qt resource {entry.qt_path}: "
+                    f"{previous[1]} and {origin}"
+                )
+    return result
+
+
+def _qt_path(prefix: str, alias: str) -> str:
+    return ":/" + posixpath.normpath(f"/{prefix}/{alias}").lstrip("/")
+
+
+def _qrc(
+    project: ProjectContext, layout: ModuleLayout, path: Path
+) -> Collection:
+    origin = path.relative_to(project.root).as_posix()
+    try:
+        root = ET.parse(path).getroot()
+    except ET.ParseError as error:
+        raise ValueError(f"{origin}: {error}") from error
+    if root.tag != "RCC" or any(group.tag != "qresource" for group in root):
+        raise ValueError(f"{origin}: expected RCC with qresource elements")
+    entries = _qrc_entries(path, origin, root)
+    return Collection(
+        origin, layout.target(path.stem, path), entries, qrc=path
+    )
+
+
+def _qrc_entries(
+    path: Path, origin: str, root: ET.Element
+) -> tuple[Resource, ...]:
+    seen = {}
+    entries = (
+        (group.get("lang", ""), entry)
+        for group in root
+        for node in group
+        for entry in _qrc_files(path, origin, group, node)
+    )
+    for language, entry in entries:
+        identity = (entry.qt_path, language)
+        if identity in seen:
+            raise ValueError(
+                f"{origin}: duplicate Qt resource {entry.qt_path}: "
+                f"{seen[identity].source} and {entry.source}"
+            )
+        seen[identity] = entry
+    # Qt allows language variants of a resource within the same QRC.
+    return tuple(seen.values())
+
+
+def _qrc_files(
+    path: Path, origin: str, group: ET.Element, node: ET.Element
+) -> list[Resource]:
+    body = (node.text or "").strip()
+    if node.tag != "file" or len(node) or not body:
+        raise ValueError(f"{origin}: expected a resource file path")
+    source = (path.parent / body).resolve()
+    alias = posixpath.normpath(node.get("alias") or body).lstrip("/")
+    while alias.startswith("../"):
+        alias = alias[3:]
+    prefix = group.get("prefix", "")
+    if source.is_file():
+        return [Resource(source, _qt_path(prefix, alias))]
+    if source.is_dir():
+        return [
+            Resource(file, _qt_path(prefix, f"{alias}/{file.name}"))
+            for file in sorted(source.rglob("*"))
+            if file.is_file()
+            and all(
+                not part.startswith(".")
+                for part in file.relative_to(source).parts
+            )
+        ]
+    raise ValueError(f"{origin}: invalid or missing resource file: {body}")
+
+
+def _declared(
+    project: ProjectContext, layout: ModuleLayout, index: int, item: object
+) -> Collection:
+    key = f"resources.collections[{index}]"
+    if not isinstance(item, dict) or set(item) - {
+        "name",
+        "prefix",
+        "base",
+        "files",
+    }:
+        raise ValueError(
+            f"{key} requires name and files, with optional prefix and base"
+        )
+    name = item.get("name")
+    prefix = item.get("prefix", "/")
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"{key}.name must be a non-empty string")
+    if (
+        not isinstance(prefix, str)
+        or not prefix.startswith("/")
+        or ".." in prefix.split("/")
+        or "\\" in prefix
+        or "\x00" in prefix
+    ):
+        raise ValueError(
+            f"{key}.prefix requires an absolute Qt resource prefix"
+        )
+    origin = f"{key} ({name})"
+    base = project.root / relative_path(item.get("base", "."), f"{key}.base")
+    sources = input_files(
+        project.root,
+        item.get("files"),
+        f"{key}.files",
+        ignored=project.is_in_build_output,
+    )
+    if not sources or not base.is_dir():
+        raise ValueError(
+            f"{origin} requires input files and an existing base directory"
+        )
+
+    xml = ET.Element("RCC")
+    group = ET.SubElement(xml, "qresource", prefix=prefix)
+    entries = []
+    for source in sources:
+        if not source.is_relative_to(base):
+            raise ValueError(f"{origin}: {source} is outside base {base}")
+        alias = source.relative_to(base).as_posix()
+        ET.SubElement(group, "file", alias=alias).text = source.as_posix()
+        entries.append(Resource(source, _qt_path(prefix, alias)))
+    return Collection(
+        origin, layout.target(name), tuple(entries), xml=ET.tostring(xml)
+    )

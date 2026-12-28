@@ -87,3 +87,20 @@ def original_fields(project: ProjectContext) -> dict[str, str]:
             "keywords": project.project_settings.get("keywords", []),
         },
     )
+
+
+def metadata_files(project: ProjectContext) -> set[Path]:
+    """List project and inline locale files read to render metadata."""
+    settings = project.qgsmith_settings
+    locales = settings.get("locales", {})
+    groups = [
+        settings,
+        *(locales.values() if isinstance(locales, dict) else ()),
+    ]
+    return {
+        project.root / _file(project.root, value["file"], key)
+        for group in groups
+        if isinstance(group, dict)
+        for key in ("about", "changelog")
+        if isinstance(value := group.get(key), dict) and set(value) == {"file"}
+    }

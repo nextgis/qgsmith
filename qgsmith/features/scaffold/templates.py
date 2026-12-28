@@ -34,10 +34,10 @@ about = "TODO: Describe the plugin's main features."
 requires-qgis = ">=$qgis_min_version,<=$qgis_max_version"
 exclude-files = [
     "tests/**",
-    ".venv/**",
-    ".qgsmith/**",
-    "__pycache__/**",
 ]
+
+[tool.qgsmith.build]
+source = "$source"
 
 [tool.hatch.build.targets.wheel]
 packages = $packages

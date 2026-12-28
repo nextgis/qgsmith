@@ -54,6 +54,15 @@ class FormCode(ast.NodeTransformer):
         self.qt_import = False
         self.retranslate = False
         self.list_setters: list[ast.stmt] = []
+        self.replaced_imports: set[str] = set()
+
+    def visit_Import(self, node: ast.Import) -> ast.Import | None:
+        node.names = [
+            alias
+            for alias in node.names
+            if alias.name not in self.replaced_imports
+        ]
+        return node if node.names else None
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> ast.ImportFrom:
         package, _, submodule = (node.module or "").partition(".")
@@ -116,7 +125,14 @@ class FormCode(ast.NodeTransformer):
             keywords=[],
         )
 
-    def render(self, code: str, runtime: str | None, name: str) -> str:
+    def render(
+        self,
+        code: str,
+        runtime: str | None,
+        name: str,
+        resource_imports: list[tuple[str, str]] | None = None,
+    ) -> str:
+        self.replaced_imports = {name for name, _ in resource_imports or ()}
         tree = ast.parse(code)
         self.visit(tree)
         if not self.qt_import or not self.retranslate or self.remaining:
@@ -125,6 +141,10 @@ class FormCode(ast.NodeTransformer):
             tree.body.insert(
                 0, ast.parse(f"from {runtime} import qtTrId").body[0]
             )
+        if resource_imports:
+            tree.body[:0] = ast.parse(
+                "\n".join(statement for _, statement in resource_imports)
+            ).body
         output = ast.unparse(tree)
         if any(token in output for token in self.ids):
             raise ValueError("Unresolved Designer translation")

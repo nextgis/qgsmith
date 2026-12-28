@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 from qgsmith.project.context import ProjectContext
+from qgsmith.project.paths import reject_python_cache
 
 from ._catalogs import Catalog, Entry, Lookup, Snapshot, read_catalog
 from ._contract import MANIFEST_VERSION
@@ -240,6 +241,26 @@ class Delivery:
             return bundle(artifacts)
         return {a.path: a.data for a in artifacts}
 
+    def output_origins(
+        self, project: ProjectContext, outputs: dict[Path, bytes]
+    ) -> dict[Path, str]:
+        """Describe compiled outputs for conflicts with other build inputs."""
+        root = Path(project.name)
+        origins = dict.fromkeys(
+            outputs, "generated i18n manifest or ID fallback"
+        )
+        for name in self.catalogs:
+            path = root / (project.root / name).relative_to(
+                project.source_root
+            )
+            for target in (
+                path.with_suffix(".qm"),
+                path.with_name(path.stem + "_id.qm"),
+            ):
+                if target in outputs:
+                    origins[target] = name
+        return origins
+
     def artifacts(
         self,
         project: ProjectContext,
@@ -341,8 +362,10 @@ def check_numerus(entry: Entry, language: str) -> None:
         raise ValueError(f"Wrong numerus form count: {entry.key}")
 
 
-def analyze_delivery(project: ProjectContext) -> Delivery:
-    result = analyze(project, catalog_action="compare")
+def analyze_delivery(
+    project: ProjectContext, *, output: Path | None = None
+) -> Delivery:
+    result = analyze(project, catalog_action="compare", output=output)
     return Delivery.prepare(result)
 
 
@@ -474,6 +497,7 @@ class _QmCompiler:
             raise ValueError("Invalid source language")
         data = RuntimeCatalog(source).render(fallback=True)
         path = Path("i18n") / domain / f"ids_source_{language}.qm"
+        reject_python_cache(path)
         ids = tuple(sorted(source.identifiers))
         plurals = tuple(k for k in ids if source.entries[IdKey(k)].plural)
         return Artifact(
@@ -493,6 +517,7 @@ class _QmCompiler:
         target = path.with_suffix(".qm")
         if snapshot.policy is Lookup.ID:
             target = target.with_name(target.stem + "_id.qm")
+        reject_python_cache(target)
         data = RuntimeCatalog(catalog).render()
         return Artifact(
             target,

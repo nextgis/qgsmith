@@ -1,5 +1,6 @@
 import shutil
 from pathlib import Path
+from subprocess import CalledProcessError, CompletedProcess
 from zipfile import ZipFile
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from qgsmith.features.build_cmd.builder import BuildError
 from qgsmith.features.install.installer import InstallOptions, PluginInstaller
 from qgsmith.features.pack.packager import PluginPackager
+from qgsmith.features.resources.compiler import collections
 from qgsmith.project.context import ProjectContext
 
 
@@ -14,7 +16,8 @@ from qgsmith.project.context import ProjectContext
 def project(tmp_path: Path):
     root = tmp_path / "src" / "maps"
     (root / "ui").mkdir(parents=True)
-    (root / "ui/icons.qrc").touch()
+    (root / "ui/icons.qrc").write_text("<RCC/>")
+    (root / "__init__.py").touch()
     return ProjectContext(
         tmp_path,
         "maps",
@@ -30,9 +33,8 @@ def project(tmp_path: Path):
             "about": "Test maps",
             "requires-qgis": ">=3.32",
             "resources": {
-                "qrc-files": ["src/maps/ui/*.qrc"],
-                "target-prefix": "_",
-                "target-suffix": "_rc",
+                "files": ["src/maps/ui/*.qrc"],
+                "filename": "_{stem}_rc.py",
             },
         },
     )
@@ -40,8 +42,6 @@ def project(tmp_path: Path):
 
 @pytest.mark.parametrize("binding", ["PySide2", "PySide6"])
 def test_resources_in_zip_and_install(project, monkeypatch, binding):
-    from subprocess import CompletedProcess
-
     def compile_resource(command, **kwargs):
         assert command[:-1] == [
             "rcc",
@@ -58,12 +58,18 @@ def test_resources_in_zip_and_install(project, monkeypatch, binding):
     output = Path("ui/_icons_rc.py")
     stale = project.source_root / output
     stale.write_text("old", encoding="utf-8")
+    with pytest.raises(BuildError, match=r"Output conflict.*_icons_rc.py"):
+        PluginPackager(project).pack()
+    assert stale.read_text(encoding="utf-8") == "old"
+    stale.unlink()
     expected = "from qgis.PyQt import QtCore\n"
     with ZipFile(PluginPackager(project).pack()) as archive:
         data = archive.read("maps/ui/_icons_rc.py")
         assert data.decode().splitlines() == expected.splitlines()
     try:
-        (project.root / "probe").symlink_to(stale)
+        (project.root / "probe").symlink_to(
+            project.source_root / "__init__.py"
+        )
     except OSError:
         editable = False
     else:
@@ -73,7 +79,7 @@ def test_resources_in_zip_and_install(project, monkeypatch, binding):
     )
     installed = PluginInstaller(project).install(options)
     assert (installed / output).read_text(encoding="utf-8") == expected
-    assert stale.read_text(encoding="utf-8") == "old"
+    assert not stale.exists()
 
 
 @pytest.fixture
@@ -87,7 +93,6 @@ def text_catalog(project):
     project.qgsmith_settings["i18n"] = {
         "files": ["src/maps/i18n/*.ts"],
     }
-    project.qgsmith_settings["package-data"] = {"maps.i18n": ["*.qm"]}
     return source
 
 
@@ -102,8 +107,6 @@ def test_legacy_translation_settings_block_pack(project, text_catalog):
 
 
 def test_catalogs_in_zip_and_install(project, text_catalog, monkeypatch):
-    from subprocess import CompletedProcess
-
     source = text_catalog
     project.qgsmith_settings["i18n"]["files"].append(
         "src/maps/i18n/maps_ru.ts"
@@ -144,8 +147,6 @@ def test_catalogs_in_zip_and_install(project, text_catalog, monkeypatch):
 def test_successful_lrelease_losing_a_key_blocks_delivery(
     project, text_catalog, monkeypatch, operation
 ):
-    from subprocess import CompletedProcess
-
     def incomplete(command, **kwargs):
         if command[0] == "lrelease":
             Path(command[-1]).write_bytes(b"incomplete QM")
@@ -235,3 +236,84 @@ def test_missing_resource_fails_before_replacing_plugin(project):
             InstallOptions(output=output, force=True)
         )
     assert existing.read_bytes() == b"old"
+
+
+def _declare_actions(project):
+    asset = project.source_root / "assets/icons/add.svg"
+    asset.parent.mkdir(parents=True)
+    asset.write_bytes(b"<svg/>")
+    project.qgsmith_settings["resources"]["collections"] = [
+        {
+            "name": "actions",
+            "prefix": "/maps",
+            "base": "src/maps/assets",
+            "files": ["src/maps/assets/icons/add.svg"],
+        }
+    ]
+    return asset
+
+
+@pytest.mark.skipif(not shutil.which("rcc"), reason="Qt rcc required")
+@pytest.mark.parametrize("mode", ["qrc", "toml", "both"])
+def test_resource_models_compile_through_real_rcc(project, mode):
+    asset = _declare_actions(project)
+    qrc = project.source_root / "ui/icons.qrc"
+    original = (
+        b'<RCC><qresource prefix="/designer"><file alias="icon.svg">'
+        b"../assets/icons/add.svg</file></qresource></RCC>"
+    )
+    qrc.write_bytes(original)
+    settings = project.qgsmith_settings["resources"]
+    settings.pop("filename")
+    if mode == "qrc":
+        settings.pop("collections")
+    if mode == "toml":
+        settings.pop("files")
+    targets = []
+    if mode != "toml":
+        targets.append("ui/icons_rc.py")
+    if mode != "qrc":
+        targets.append("actions_rc.py")
+
+    packager = PluginPackager(project)
+    archive_path = packager.pack()
+    initial = archive_path.read_bytes()
+    with ZipFile(archive_path) as archive:
+        for target in targets:
+            assert b"from qgis.PyQt import QtCore" in archive.read(
+                f"maps/{target}"
+            )
+    asset.touch()
+    assert packager.pack().read_bytes() == initial
+    assert qrc.read_bytes() == original
+
+    settings["output"] = "generated"
+    with ZipFile(packager.pack()) as archive:
+        assert sorted(
+            name for name in archive.namelist() if name.endswith("_rc.py")
+        ) == sorted(
+            f"maps/generated/{Path(target).name}" for target in targets
+        )
+        assert not any(name.endswith(".qrc") for name in archive.namelist())
+    assert list(project.root.rglob("*.qrc")) == [qrc]
+
+
+def test_toml_resource_xml_is_removed_on_compiler_error(project, monkeypatch):
+    _declare_actions(project)
+    settings = project.qgsmith_settings["resources"]
+    settings.pop("files")
+    (collection,) = collections(project)
+    assert collection.entries[0].qt_path == ":/maps/icons/add.svg"
+    temporary = []
+
+    def fail(command, **kwargs):
+        path = Path(command[-1])
+        temporary.append(path)
+        assert b'alias="icons/add.svg"' in path.read_bytes()
+        assert not path.is_relative_to(project.root)
+        raise CalledProcessError(1, command, stderr="test failure")
+
+    monkeypatch.setattr("subprocess.run", fail)
+    with pytest.raises(ValueError, match="test failure"):
+        collection.compile()
+    assert len(temporary) == 1 and not temporary[0].exists()

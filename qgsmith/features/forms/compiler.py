@@ -1,17 +1,21 @@
 import keyword
 from pathlib import Path
-from xml.etree.ElementTree import ParseError
+from xml.etree import ElementTree as ET
 
-from qgsmith.features.i18n.config import patterns, project_config
+from qgsmith.features.build_cmd.publication import BuildPublication
+from qgsmith.features.i18n.config import project_config
 from qgsmith.features.i18n.setup import FILES, RECEIPT, RuntimeReceipt
 from qgsmith.features.i18n.sources import domain_for
-from qgsmith.features.i18n.storage import Replacement, commit_files
+from qgsmith.features.resources.compiler import Collection, collections
 from qgsmith.project.context import ProjectContext
+from qgsmith.project.modules import ModuleLayout
+from qgsmith.project.paths import reject_python_cache
+from qgsmith.project.targets import TargetIndex
 
 from .generator import FormCode, generate, prepare
 
 
-def runtime_import(project: ProjectContext, form: Path) -> str:
+def runtime_import(project: ProjectContext, form: Path, target: Path) -> str:
     domains = project_config(project).domains
     owner = domain_for(form.relative_to(project.root).as_posix(), domains)
     if owner is None and "" not in domains:
@@ -34,8 +38,8 @@ def runtime_import(project: ProjectContext, form: Path) -> str:
         raise ValueError(f"Invalid runtime package: {package}")
     if not configured:
         return f"{project.name}.i18n"
-    depth = len(form.parent.relative_to(directory.parent).parts)
-    return "." * (depth + 1) + directory.name
+    package_path = directory.relative_to(root)
+    return "." * len(target.parts) + ".".join(package_path.parts)
 
 
 def compile_form(
@@ -43,85 +47,114 @@ def compile_form(
     form: Path,
     tool: str,
     extracted: set[str] | None = None,
+    *,
+    target: Path,
+    resources: list[Collection],
 ) -> str:
     try:
         data, ids = prepare(form.read_bytes())
+        resource_imports = _resource_imports(form, target, data, resources)
         if (
             ids
             and extracted is not None
             and form.relative_to(project.root).as_posix() not in extracted
         ):
             raise ValueError("ID form excluded from translation extraction")
-        runtime = runtime_import(project, form) if ids else None
-        return FormCode(ids).render(generate(data, tool), runtime, form.name)
-    except (OSError, ValueError, SyntaxError, ParseError) as error:
+        runtime = runtime_import(project, form, target) if ids else None
+        return FormCode(ids).render(
+            generate(data, tool), runtime, form.name, resource_imports
+        )
+    except (OSError, ValueError, SyntaxError, ET.ParseError) as error:
         raise ValueError(f"{form}: {error}") from error
 
 
-def targets(project: ProjectContext, settings: dict) -> dict[Path, Path]:
-    prefix = settings.get("target-prefix", "ui_")
-    suffix = settings.get("target-suffix", "")
-    globs = patterns(settings.get("ui-files", []))
-    if not globs or not isinstance(prefix, str) or not isinstance(suffix, str):
-        raise ValueError("Expected forms.ui-files and string target affixes")
-    forms = set()
-    for pattern in globs:
-        found = set(project.root.glob(pattern))
-        if not found:
-            raise ValueError(f"No form matches {pattern}")
-        forms.update(found)
-    return {
-        module_path(project, form, prefix, suffix): form
-        for form in sorted(forms)
-    }
-
-
-def module_path(
-    project: ProjectContext, form: Path, prefix: str, suffix: str
-) -> Path:
-    if form.suffix != ".ui" or form.resolve() != form or not form.is_file():
-        raise ValueError(f"Invalid form: {form}")
-    module = f"{prefix}{form.stem}{suffix}"
-    if not module.isidentifier() or keyword.iskeyword(module):
-        raise ValueError(f"Invalid form module: {module}")
-    target = form.with_name(module + ".py")
-    if target.exists() or target.is_symlink() or module == "__init__":
-        raise ValueError(f"Form would replace plugin source: {target}")
-    return Path(project.name) / target.relative_to(project.source_root)
+def form_targets(project: ProjectContext) -> list[tuple[Path, Path]]:
+    """Return package-relative targets and configured Designer inputs."""
+    layout = ModuleLayout(project, "forms", "ui_{stem}.py")
+    return [
+        (layout.target(form.stem, form), form)
+        for form in layout.inputs(".ui", "form")
+    ]
 
 
 def compile_forms(
     project: ProjectContext, extracted: set[str] | None = None
 ) -> dict[Path, str]:
-    settings = project.qgsmith_settings.get("forms", {})
-    if not isinstance(settings, dict) or not isinstance(
-        settings.get("compile", False), bool
-    ):
-        raise ValueError("Expected a forms table with a boolean compile flag")
-    if not settings.get("compile"):
-        return {}
-    tool = settings.get("compiler", "pyuic6")
+    """Compile configured forms after checking their target paths."""
+    targets = form_targets(project)
+    target_index = TargetIndex()
+    for path, form in targets:
+        source = project.source_root / path
+        if source.exists() or source.is_symlink():
+            target_index.add(path, str(source))
+        target_index.add(path, str(form))
+    resources = collections(project) if targets else []
+    for resource in resources:
+        target_index.add(resource.target, resource.origin)
+    return compile_targets(project, targets, extracted, resources=resources)
+
+
+def compile_targets(
+    project: ProjectContext,
+    targets: list[tuple[Path, Path]],
+    extracted: set[str] | None = None,
+    *,
+    resources: list[Collection],
+) -> dict[Path, str]:
+    """Compile planned forms into paths relative to the build directory."""
+    tool = project.settings("forms").get("compiler", "pyuic6")
     if tool not in ("pyuic5", "pyuic6"):
         raise ValueError("Expected forms.compiler = pyuic5 or pyuic6")
     return {
-        path: compile_form(project, form, tool, extracted)
-        for path, form in targets(project, settings).items()
+        Path(project.name) / path: compile_form(
+            project, form, tool, extracted, target=path, resources=resources
+        )
+        for path, form in targets
     }
 
 
 def stage_forms(project: ProjectContext) -> list[Path]:
-    files = []
-    root = project.root / "build"
-    for relative, code in compile_forms(project).items():
-        path = root / relative
-        if path.resolve() != path or not path.is_relative_to(root):
-            raise ValueError(f"Unsafe output: {path}")
-        original = path.read_bytes() if path.exists() else None
-        if original is not None and not original.startswith(
-            b"# Form implementation generated by qgsmith "
-        ):
-            raise ValueError(f"Unmanaged output: {path}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        files.append(Replacement(path, original, code.encode()))
-    commit_files(files)
-    return [file.target.relative_to(project.root) for file in files]
+    root = project.output_directory("build", "build")
+    package = root / project.package_name
+    reject_python_cache(package)
+    source = project.source_root
+    if source.is_relative_to(package) or (
+        source != project.root and package.is_relative_to(source)
+    ):
+        raise ValueError(f"Form output overlaps plugin sources: {package}")
+    files = {
+        path: code.encode() for path, code in compile_forms(project).items()
+    }
+    if files:
+        publication = BuildPublication(project, root)
+        with publication.locked():
+            publication.publish(files)
+    return [(root / path).relative_to(project.root) for path in files]
+
+
+def _resource_imports(
+    form: Path,
+    target: Path,
+    data: bytes,
+    resources: list[Collection],
+) -> list[tuple[str, str]]:
+    root = ET.fromstring(data)
+    paths = {
+        (form.parent / node.attrib["location"]).resolve()
+        for node in root.findall("resources/include")
+        if node.get("location")
+    }
+    available = {
+        resource.qrc: resource for resource in resources if resource.qrc
+    }
+    imports = []
+    for path in sorted(paths):
+        resource = available.get(path)
+        if resource is None:
+            continue  # An explicit Python module may register this collection.
+        module = resource.target.with_suffix("")
+        directory = "." * len(target.parts) + ".".join(module.parent.parts)
+        imports.append(
+            (f"{path.stem}_rc", f"from {directory} import {module.name}")
+        )
+    return imports

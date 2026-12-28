@@ -92,9 +92,7 @@ def compile_forms() -> None:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error
     if not paths:
-        typer.echo(
-            "Form compilation disabled: set tool.qgsmith.forms.compile = true"
-        )
+        typer.echo("Form compilation disabled: set tool.qgsmith.forms.files")
     for path in paths:
         typer.echo(path)
 
@@ -379,15 +377,10 @@ def pack_plugin(
             "--output", "-o", help="Output directory (default: dist/)."
         ),
     ] = None,
-    keep_build: bool = typer.Option(
-        False, "--keep-build", help="Keep the staging directory for debugging."
-    ),
 ) -> None:
     """Build a distributable zip archive of the plugin."""
     project = ProjectLocator().discover()
-    archive = PluginPackager(project).pack(
-        PackOptions(output=output, keep_build=keep_build)
-    )
+    archive = PluginPackager(project).pack(PackOptions(output=output))
     typer.echo(str(archive))
 
 

@@ -51,6 +51,7 @@ class CatalogReader:
     def load(
         self, file: Path, policy: Lookup, domain: str, settings: Domain
     ) -> Snapshot:
+        self.result.inputs.add(file)
         data = file.read_bytes()
         catalog = read_catalog(
             data, policy, resolve_ids=lambda: self.sources.id_owners.keys()
@@ -193,7 +194,7 @@ class CatalogReader:
         for pattern, mode in settings.patterns:
             if mode is not Lookup.TEXT:
                 continue
-            for file in self.project.root.glob(pattern):
+            for file in self._catalog_files(pattern):
                 self._read_file(file, domain, mode, [], settings)
 
     def _owners(
@@ -216,7 +217,7 @@ class CatalogReader:
             if matches and owner != requested:
                 raise ValueError(f"Conflicting domain or lookup mode: {name}")
 
-            for file in sorted(root.glob(pattern)):
+            for file in self._catalog_files(pattern):
                 yield file, owner
 
     @staticmethod
@@ -277,7 +278,7 @@ class CatalogReader:
                 self._read_file(file, domain, policy, excluded, settings)
 
     def _files(self, pattern: str, allow_empty: bool) -> list[Path]:
-        files = sorted(self.project.root.glob(pattern))
+        files = self._catalog_files(pattern)
         if not files and not allow_empty:
             self.result.issue(
                 "I18N005",
@@ -286,6 +287,13 @@ class CatalogReader:
                 "Check the pattern or run qgsmith i18n add LANGUAGE.",
             )
         return files
+
+    def _catalog_files(self, pattern: str) -> list[Path]:
+        return sorted(
+            path
+            for path in self.project.root.glob(pattern)
+            if not self.project.is_in_build_output(path)
+        )
 
     def _declared(
         self, domain: str, settings: Domain, domains: dict[str, Domain]
@@ -402,6 +410,7 @@ def analyze(
     language: list[str] | None = None,
     catalog_action: CatalogAction = "extract",
     locations: str | None = None,
+    output: Path | None = None,
 ) -> Analysis:
     result = Analysis()
     try:
@@ -410,7 +419,7 @@ def analyze(
         result.locations = locations or config.locations
         config.validate_selection(domain)
         if catalog_action in ("extract", "compare", "update"):
-            SourceIndex(project, config).extract(result, domain)
+            SourceIndex(project, config, output=output).extract(result, domain)
         if catalog_action != "extract":
             reader = CatalogReader(project, result, catalog_action, language)
             reader.read(config.domains, domain)

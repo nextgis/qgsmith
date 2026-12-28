@@ -19,7 +19,8 @@ become `user_guide` and `video`. Plugins can read them with
 
 When migrating, move `[tool.qgsmith.translations]` to `[tool.qgsmith.i18n]`.
 Remove `metadata-files` and transfer existing metadata
-entries to the corresponding UI catalogs before updating. Rename `ts-files` to `files` and merge
+entries to the corresponding UI catalogs before updating. Include the package
+path in `icon` (e.g. `src/my_plugin/assets/icon.svg`). Rename `ts-files` to `files` and merge
 any text `xliff-files` patterns into that list. For `id-files`, use the
 explicit catalog groups below. Old settings are rejected.
 

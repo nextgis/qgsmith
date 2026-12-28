@@ -15,28 +15,32 @@ def test_package_data_uses_same_root_as_sources(tmp_path: Path, base: str):
     unrelated = tmp_path / "src" / "other"
     unrelated.mkdir(parents=True)
     (unrelated / "__init__.py").touch()
-    (tmp_path / "pyproject.toml").write_text(
-        """[project]
-name = 'maps'
-version = '1.0'
-description = 'Test maps'
-authors = [{name = 'Alice', email = 'alice@example.com'}]
-[tool.qgsmith]
-display-name = 'Map Browser'
-description = 'Test maps'
-about = 'Maps'
-requires-qgis = '>=3.32'
-[tool.qgsmith.package-data]
-'maps.pack' = ['*.ini', '*.svg']
-'maps.i18n' = ['*.qm']
-""",
-        encoding="utf-8",
-    )
     paths = [
         "pack/groups/osm/map.ini",
         "pack/groups/osm/icon.svg",
         "i18n/ru.qm",
     ]
+    location = package.relative_to(tmp_path).as_posix()
+    files = ",\n".join(
+        f"{{source = '{location}/{path}', target = '{path}'}}"
+        for path in paths
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        f"""[project]
+name = 'maps'
+version = '1.0'
+description = 'Test maps'
+authors = [{{name = 'Alice', email = 'alice@example.com'}}]
+[tool.qgsmith]
+display-name = 'Map Browser'
+description = 'Test maps'
+about = 'Maps'
+requires-qgis = '>=3.32'
+[tool.qgsmith.build]
+files = [{files}]
+""",
+        encoding="utf-8",
+    )
     for relative in paths:
         path = package / relative
         path.parent.mkdir(parents=True, exist_ok=True)

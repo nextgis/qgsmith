@@ -56,6 +56,7 @@ label("{domain}")
     Path("src/maps/shared.py").write_text(
         'def label(text): return QCoreApplication.translate("P",text)'
     )
+    Path("src/maps/__init__.py").touch()
     return ProjectLocator().discover()
 
 

@@ -123,13 +123,31 @@ def test_pack_removes_staging_directory_by_default(tmp_path: Path) -> None:
     assert not staging.exists()
 
 
-def test_pack_keep_build_preserves_staging_directory(tmp_path: Path) -> None:
+def test_pack_preserves_shared_build_directory(tmp_path: Path) -> None:
     project = _project(tmp_path)
 
-    PluginPackager(project).pack(PackOptions(keep_build=True))
+    PluginPackager(project).pack()
 
-    staging = project.root / "dist" / ".my-plugin-build"
+    staging = project.root / "build"
     assert (staging / "my-plugin" / "metadata.txt").is_file()
+
+
+def test_pack_keeps_unmanaged_files_out_of_zip_and_removes_stale_payload(
+    tmp_path,
+):
+    project = _project(tmp_path)
+    packager = PluginPackager(project)
+    packager.pack()
+    build = project.root / "build/my-plugin"
+    unmanaged = build / "notes.txt"
+    unmanaged.write_text("user notes")
+    (project.source_root / "plugin.py").unlink()
+
+    with zipfile.ZipFile(packager.pack()) as archive:
+        assert "my-plugin/plugin.py" not in archive.namelist()
+        assert "my-plugin/notes.txt" not in archive.namelist()
+    assert not (build / "plugin.py").exists()
+    assert unmanaged.read_text() == "user notes"
 
 
 def test_pack_requires_version(tmp_path: Path) -> None:

@@ -32,8 +32,7 @@ description="Demo"
 about="Translation check"
 requires-qgis=">=3.32"
 [tool.qgsmith.forms]
-compile=true
-ui-files=["src/demo/**/*.ui"]
+files=["src/demo/**/*.ui"]
 """
 
 
@@ -75,7 +74,7 @@ def test_release_rejects_conflicting_form_target(project):
     )
     (project / "shared/dialogs/ui_panel.py").touch()
     result = run("i18n", "check", "--release")
-    assert result.exit_code == 1 and "replace plugin source" in result.output
+    assert result.exit_code == 1 and "Output conflict" in result.output
 
 
 def test_id_list_translation(project, monkeypatch):
@@ -100,7 +99,7 @@ def test_id_list_translation(project, monkeypatch):
 
 def test_opt_in_and_conflicts(project):
     config = Path("pyproject.toml")
-    config.write_text(CONFIG.replace("compile=true", ""))
+    config.write_text(CONFIG.replace('files=["src/demo/**/*.ui"]', ""))
     assert "disabled" in run("forms", "compile").output
     assert not Path("build").exists()
     config.write_text(CONFIG)
@@ -108,7 +107,7 @@ def test_opt_in_and_conflicts(project):
     assert result.exit_code == 1 and "i18n setup" in result.output
     target = project / "shared/dialogs/ui_panel.py"
     target.write_text("custom")
-    assert "replace plugin source" in run("forms", "compile").output
+    assert "Output conflict" in run("forms", "compile").output
     assert target.read_text() == "custom"
 
 

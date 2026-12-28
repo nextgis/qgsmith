@@ -4,6 +4,8 @@ import logging
 import re
 from pathlib import Path
 
+from packaging.version import Version
+
 from qgsmith.project.context import ProjectContext
 
 from .localization import (
@@ -25,7 +27,6 @@ CATEGORIES = ("Database", "Mesh", "Raster", "Vector", "Web")
 FLAGS = {
     "has-processing-provider": "hasProcessingProvider",
     "has-server-interface": "server",
-    "experimental": "experimental",
     "deprecated": "deprecated",
     "supports-qt6": "supportsQt6",
 }
@@ -64,27 +65,53 @@ def _localized_urls(urls: dict) -> dict[str, str]:
     return {URL_FIELDS[key]: _text(value, key) for key, value in urls.items()}
 
 
-def _ignored_checks(settings: dict) -> set[str]:
+def _check_overrides(settings: dict) -> tuple[set[str], set[str]]:
     checks = settings.get("checks", {})
-    if not isinstance(checks, dict) or set(checks) - {"ignore"}:
-        raise MetadataError("Expected a tool.qgsmith.checks table with ignore")
-    ignored = checks.get("ignore", [])
-    if not isinstance(ignored, list) or not all(
-        isinstance(item, str) for item in ignored
+    if not isinstance(checks, dict) or set(checks) - {"ignore", "error"}:
+        raise MetadataError(
+            "Expected a tool.qgsmith.checks table with ignore and error"
+        )
+    groups = {}
+    for key in ("ignore", "error"):
+        values = checks.get(key, [])
+        if not isinstance(values, list) or not all(
+            isinstance(item, str) for item in values
+        ):
+            raise MetadataError(f"checks.{key} must be a list of check names")
+        groups[key] = set(values)
+        if unknown := groups[key] - {"unknown-category"}:
+            raise MetadataError(f"Unknown checks.{key}: {sorted(unknown)}")
+    if overlap := groups["ignore"] & groups["error"]:
+        raise MetadataError(
+            f"Checks cannot be both ignored and errors: {sorted(overlap)}"
+        )
+    return groups["ignore"], groups["error"]
+
+
+def icon_path(project: ProjectContext) -> Path:
+    """Return the configured icon relative to the Python package."""
+    path = project.root / _file(
+        project.root, project.qgsmith_settings["icon"], "icon"
+    )
+    root = project.source_root
+    if not path.is_relative_to(root) or not path.resolve().is_relative_to(
+        root.resolve()
     ):
-        raise MetadataError("checks.ignore must be a list of check names")
-    unknown = set(ignored) - {"unknown-category"}
-    if unknown:
-        raise MetadataError(f"Unknown checks.ignore: {sorted(unknown)}")
-    return set(ignored)
+        raise MetadataError("Expected icon inside the plugin package")
+    return path.relative_to(root)
 
 
 class MetadataRenderer:
     """Use inline translations in preference to the same catalog fields."""
 
     def render(
-        self, project: ProjectContext, translations: dict | None = None
+        self,
+        project: ProjectContext,
+        translations: dict | None = None,
+        *,
+        strict: bool = False,
     ) -> str:
+        """Render metadata; strict mode promotes unsuppressed warnings."""
         settings = project.qgsmith_settings
         data = project.project_settings
         minimum, maximum = qgis_bounds(settings.get("requires-qgis", ""))
@@ -98,6 +125,7 @@ class MetadataRenderer:
             raise MetadataError("Expected project.authors")
         lines = {
             "version": version,
+            "experimental": str(Version(version).is_prerelease),
             "author": _text(authors[0].get("name"), "authors.name"),
             "email": _text(authors[0].get("email"), "authors.email"),
             "qgisMinimumVersion": minimum,
@@ -107,24 +135,23 @@ class MetadataRenderer:
         for key in ("display-name", "description", "about"):
             if key not in settings:
                 raise MetadataError(f"Missing tool.qgsmith.{key}")
-        ignored = _ignored_checks(settings)
+        ignored, errors = _check_overrides(settings)
         if "category" in settings:
             category = _text(settings["category"], "category")
             if (
                 category not in CATEGORIES
                 and "unknown-category" not in ignored
             ):
-                logging.getLogger(__name__).warning(
-                    "[unknown-category] %r is outside the documented QGIS "
-                    "categories: %s",
-                    category,
-                    ", ".join(CATEGORIES),
+                message = (
+                    f"[unknown-category] {category!r} is outside "
+                    f"the documented QGIS categories: {', '.join(CATEGORIES)}"
                 )
+                if strict or "unknown-category" in errors:
+                    raise MetadataError(message)
+                logging.getLogger(__name__).warning(message)
             lines["category"] = category
         if "icon" in settings:
-            lines["icon"] = _file(
-                project.source_root, settings["icon"], "icon"
-            ).as_posix()
+            lines["icon"] = icon_path(project).as_posix()
         deps = plugin_dependencies(settings.get("requires-plugins", []))
         if deps:
             lines["plugin_dependencies"] = deps
