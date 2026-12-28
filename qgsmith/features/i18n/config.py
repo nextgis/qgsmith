@@ -2,10 +2,11 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from qgsmith.project.context import ProjectContext
+from qgsmith.features.project.context import ProjectContext
+from qgsmith.features.project.paths import matches
 
-from ._catalogs import Lookup
-from ._python import Contract
+from .catalogs.reader import Lookup
+from .extraction.python import Contract
 
 
 @dataclass(frozen=True)
@@ -221,6 +222,18 @@ def project_config(project: ProjectContext) -> Configuration:
             "and rename ts-files to files"
         )
     return _ProjectSettings(options, main).parse()
+
+
+def domain_for(path: str, domains: dict[str, Domain]) -> str | None:
+    """Return the unique domain that includes a project-relative source."""
+    owners = [
+        name
+        for name, group in domains.items()
+        if matches(path, group.include) and not matches(path, group.exclude)
+    ]
+    if len(owners) > 1:
+        raise ValueError(f"Overlapping domains for {path}: {owners}")
+    return owners[0] if owners else None
 
 
 def default_files(options: dict, root: Path) -> None:

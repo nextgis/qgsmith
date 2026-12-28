@@ -7,7 +7,7 @@ regular JSON, which VS Code accepts as JSONC.
 import json
 from pathlib import Path
 
-from qgsmith.infrastructure.files import AtomicTextWriter
+from qgsmith.infrastructure.filesystem.text import AtomicTextWriter
 
 
 class JsoncError(ValueError):

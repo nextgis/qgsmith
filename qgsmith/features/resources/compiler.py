@@ -7,9 +7,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
-from qgsmith.project.context import ProjectContext
-from qgsmith.project.modules import ModuleLayout
-from qgsmith.project.paths import input_files, relative_path
+from qgsmith.features.project.context import ProjectContext
+from qgsmith.features.project.modules import ModuleLayout
+from qgsmith.features.project.paths import input_files, relative_path
 
 
 @dataclass(frozen=True)

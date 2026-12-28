@@ -2,15 +2,12 @@ import keyword
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from qgsmith.features.build_cmd.publication import BuildPublication
-from qgsmith.features.i18n.config import project_config
+from qgsmith.features.i18n.config import domain_for, project_config
 from qgsmith.features.i18n.setup import FILES, RECEIPT, RuntimeReceipt
-from qgsmith.features.i18n.sources import domain_for
+from qgsmith.features.project.context import ProjectContext
+from qgsmith.features.project.modules import ModuleLayout
+from qgsmith.features.project.targets import TargetIndex
 from qgsmith.features.resources.compiler import Collection, collections
-from qgsmith.project.context import ProjectContext
-from qgsmith.project.modules import ModuleLayout
-from qgsmith.project.paths import reject_python_cache
-from qgsmith.project.targets import TargetIndex
 
 from .generator import FormCode, generate, prepare
 
@@ -111,25 +108,6 @@ def compile_targets(
         )
         for path, form in targets
     }
-
-
-def stage_forms(project: ProjectContext) -> list[Path]:
-    root = project.output_directory("build", "build")
-    package = root / project.package_name
-    reject_python_cache(package)
-    source = project.source_root
-    if source.is_relative_to(package) or (
-        source != project.root and package.is_relative_to(source)
-    ):
-        raise ValueError(f"Form output overlaps plugin sources: {package}")
-    files = {
-        path: code.encode() for path, code in compile_forms(project).items()
-    }
-    if files:
-        publication = BuildPublication(project, root)
-        with publication.locked():
-            publication.publish(files)
-    return [(root / path).relative_to(project.root) for path in files]
 
 
 def _resource_imports(

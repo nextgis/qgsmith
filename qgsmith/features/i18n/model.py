@@ -6,9 +6,9 @@ from typing import TYPE_CHECKING
 from xml.etree.ElementTree import ParseError
 
 if TYPE_CHECKING:
-    from ._catalogs import Snapshot
-    from ._editor import SourceMetadata
-    from ._quality import CatalogQuality
+    from .catalogs.editor import SourceMetadata
+    from .catalogs.reader import Snapshot
+    from .checks.quality import CatalogQuality
 
 
 @dataclass(frozen=True)

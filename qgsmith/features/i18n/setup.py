@@ -8,11 +8,11 @@ from pathlib import Path
 
 from packaging.version import Version
 
-from qgsmith.project.context import ProjectContext
+from qgsmith.features.project.context import ProjectContext
+from qgsmith.infrastructure.filesystem.atomic import Replacement, commit_files
 
 from ._contract import MANIFEST_VERSION, RUNTIME_VERSION
 from .config import project_config
-from .storage import Replacement, commit_files
 
 RECEIPT = ".qgsmith-runtime.json"
 FILES = ("__init__.py", "_runtime.py", "_markers.py", "_locale.py")

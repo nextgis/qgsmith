@@ -36,6 +36,8 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Keep pytest's usual exclusions except for tests/build/.
+norecursedirs = ["*.egg", ".*", "_darcs", "CVS", "dist", "node_modules", "venv", "{arch}"]
 
 [tool.ruff]
 line-length = 79

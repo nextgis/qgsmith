@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from qgsmith.features.qgis.models import QgisEnvironment
-from qgsmith.infrastructure.files import AtomicTextWriter
+from qgsmith.infrastructure.filesystem.text import AtomicTextWriter
 
 
 class QgisEnvironmentCache:
