@@ -1,11 +1,18 @@
 """Persistent qgsmith configuration stored in .qgsmith/configure.json."""
 
 import json
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from qgsmith.features.profile.probe import ProfileKind, QgisProfile
+from qgsmith.features.profile.resolver import ProfileCatalog, ProfileError
 from qgsmith.features.qgis.models import QgisCommand
-from qgsmith.infrastructure.filesystem.text import AtomicTextWriter
+from qgsmith.features.qgis.selection import same_command
+from qgsmith.infrastructure.filesystem.text import (
+    AtomicTextWriter,
+    is_redirecting_entry,
+)
 
 
 class ConfigurationError(RuntimeError):
@@ -22,11 +29,64 @@ class QgisTarget:
     profiles_root: Path
     profile_dir: Path
     plugins_dir: Path
+    profile_kind: ProfileKind | None = None
+
+    @property
+    def selected_profile(self) -> QgisProfile:
+        """Return the saved identity, including profiles saved before kinds."""
+        root = self.profile_dir.parent
+        kind = self.profile_kind
+        if kind is None:
+            kind = (
+                ProfileKind.ISOLATED
+                if root.parts[-2:] == (".qgsmith", "profiles")
+                else ProfileKind.USER
+            )
+        return QgisProfile(
+            self.profile, self.profile_dir, self.plugins_dir, kind, root
+        )
+
+    @classmethod
+    def for_profile(
+        cls, distribution: str, command: QgisCommand, profile: QgisProfile
+    ) -> "QgisTarget":
+        """Pair a validated runtime with a resolved profile."""
+        return cls(
+            distribution,
+            command,
+            profile.name,
+            profile.profiles_root or profile.directory.parent,
+            profile.directory,
+            profile.plugins_directory,
+            profile.kind,
+        )
+
+    def with_profile(self, profile: QgisProfile) -> "QgisTarget":
+        """Return a target for a one-time profile override without writing."""
+        return self.for_profile(self.distribution, self.command, profile)
+
+    def profile_catalog(self, project_root: Path) -> ProfileCatalog:
+        """Use a saved user root only if it matches the recorded identity."""
+        selected = self.selected_profile
+        root = selected.directory.parent
+        if selected.kind is ProfileKind.ISOLATED:
+            return ProfileCatalog(project_root=project_root)
+        if root.name != "profiles" or self.profiles_root not in (
+            root,
+            root.parent,
+        ):
+            raise ProfileError(f"Invalid saved profile: {selected.directory}")
+        return ProfileCatalog(root, project_root)
 
     def to_dict(self) -> dict[str, object]:
         return {
             "command": self.command.to_dict(),
             "profile": self.profile,
+            **(
+                {"profile_kind": self.profile_kind.value}
+                if self.profile_kind
+                else {}
+            ),
             "profiles_root": str(self.profiles_root),
             "profile_dir": str(self.profile_dir),
             "plugins_dir": str(self.plugins_dir),
@@ -55,6 +115,8 @@ class QgisTarget:
                 selected = QgisCommand.from_dict(command)
             else:
                 raise ValueError("configure.json target has no QGIS command")
+            raw_kind = value.get("profile_kind")
+            kind = ProfileKind(raw_kind) if raw_kind is not None else None
         except ValueError as error:
             raise ConfigurationError(str(error)) from error
         return cls(
@@ -64,19 +126,23 @@ class QgisTarget:
             profiles_root=Path(str(value["profiles_root"])),
             profile_dir=Path(str(value["profile_dir"])),
             plugins_dir=Path(str(value["plugins_dir"])),
+            profile_kind=kind,
         )
 
 
 @dataclass(frozen=True)
 class Configuration:
-    """Persist selected QGIS commands and their profile destinations only."""
+    """Persist installation preference and configured profile destinations."""
 
     targets: dict[str, QgisTarget] = field(default_factory=dict)
     active: str | None = None
+    installation: QgisCommand | None = None
 
     @property
     def preferred_command(self) -> QgisCommand | None:
         """Return the saved choice, if setup or tools can reuse it."""
+        if self.installation is not None:
+            return self.installation
         target = (
             self.targets.get(self.active) if self.active is not None else None
         )
@@ -84,6 +150,18 @@ class Configuration:
 
     @property
     def active_target(self) -> QgisTarget:
+        if self.installation is not None:
+            matches = [
+                target
+                for target in self.targets.values()
+                if same_command(target.command, self.installation)
+            ]
+            if len(matches) == 1:
+                return matches[0]
+            raise ConfigurationError(
+                "No unique configured profile for the selected QGIS "
+                "installation; run `qgsmith project setup`"
+            )
         if not self.targets:
             raise ConfigurationError(
                 "No QGIS targets configured; run `qgsmith project setup` first"
@@ -104,15 +182,25 @@ class Configuration:
         return self.targets[key]
 
     def to_dict(self) -> dict[str, object]:
-        return {
-            "qgis": {
-                "targets": {
-                    name: target.to_dict()
-                    for name, target in self.targets.items()
-                },
+        qgis: dict[str, object] = {
+            "targets": {
+                name: target.to_dict() for name, target in self.targets.items()
             },
+        }
+        if self.installation is not None:
+            qgis["installation"] = self.installation.to_dict()
+        return {
+            "qgis": qgis,
             "active": self.active,
         }
+
+    def with_target(self, target: QgisTarget) -> "Configuration":
+        """Make the selected profile and its runtime active."""
+        return Configuration(
+            targets={**self.targets, target.distribution: target},
+            active=target.distribution,
+            installation=target.command,
+        )
 
     @classmethod
     def from_dict(cls, value: dict[str, object]) -> "Configuration":
@@ -136,9 +224,23 @@ class Configuration:
             raise ConfigurationError(
                 "configure.json 'active' must be a string or null"
             )
+        installation = qgis_value.get("installation")
+        if installation is not None and not isinstance(installation, dict):
+            raise ConfigurationError(
+                "configure.json qgis installation must be an object"
+            )
+        try:
+            command = (
+                QgisCommand.from_dict(installation)
+                if installation is not None
+                else None
+            )
+        except ValueError as error:
+            raise ConfigurationError(str(error)) from error
         return cls(
             targets=targets,
             active=active,
+            installation=command,
         )
 
 
@@ -156,7 +258,18 @@ class ConfigurationCache:
         return self._path
 
     def exists(self) -> bool:
-        return self._path.is_file()
+        """Check for saved configuration without following symlinks."""
+        for path in (self._path.parent, self._path):
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                return False
+            if is_redirecting_entry(info):
+                raise ConfigurationError(
+                    f"QGIS configuration cannot use a symbolic link or "
+                    f"junction: {path}"
+                )
+        return stat.S_ISREG(info.st_mode)
 
     def read(self) -> Configuration:
         if not self.exists():

@@ -26,6 +26,8 @@ _PATH_OPTIONS = (
     "target",
     "output",
     "qgis",
+    "qgis_project",
+    "selector",
     "tool",
 )
 
@@ -67,6 +69,7 @@ def _explicit_overlap(ctx: typer.Context, cwd: Path, log: Path) -> bool:
     directory_output = ctx.command_path.endswith(
         (
             " project build",
+            " project watch",
             " package build",
             " plugin install",
             " plugin uninstall",
@@ -78,6 +81,13 @@ def _explicit_overlap(ctx: typer.Context, cwd: Path, log: Path) -> bool:
         )
         for key in _PATH_OPTIONS
         for value in _path_arguments(ctx.params.get(key))
+    ) or (
+        ctx.command_path.endswith((" qgis python", " qgis run"))
+        and any(
+            _overlaps(cwd / value, log)
+            for value in ctx.args
+            if value and not value.startswith("-")
+        )
     )
 
 

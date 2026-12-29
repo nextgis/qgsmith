@@ -136,7 +136,11 @@ files = ["i18n/{language}.ts"]
         "distribution": "vanilla-flatpak",
         "command": command.to_dict(),
     }
-    assert data["profile"] == {"name": "work", "path": str(profile)}
+    assert data["profile"] == {
+        "name": "work",
+        "type": "user",
+        "path": str(profile),
+    }
     assert data["devTools"] == {"status": "unknown"}
     assert data["components"] == {
         "forms": ["src/maps/settings.ui"],

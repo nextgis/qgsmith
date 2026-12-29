@@ -3,15 +3,23 @@
 import json
 import os
 import platform
+import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from qgsmith.features.qgis.models import (
     QgisCandidate,
     QgisCommand,
     QgisEnvironment,
+)
+
+from ._environment import (
+    flatpak_runtime_options,
+    runtime_environment,
+    windows_layout,
 )
 
 
@@ -24,55 +32,62 @@ import json
 import os
 import platform
 import sys
+from tempfile import TemporaryDirectory
+
+if sys.platform not in ("win32", "darwin"):
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from qgis.core import Qgis, QgsApplication
-from qgis.PyQt.QtCore import QT_VERSION_STR
+from qgis.PyQt.QtCore import PYQT_VERSION_STR, qVersion
 
 prefix = os.environ.get("QGIS_PREFIX_PATH")
 if prefix:
     QgsApplication.setPrefixPath(prefix, True)
-application = QgsApplication([], False)
-application.initQgis()
-try:
-    print(json.dumps({
-        "prefix": QgsApplication.prefixPath(),
-        "standard_plugins_path": os.path.join(
-            QgsApplication.pkgDataPath(), "python", "plugins"),
-        "version": Qgis.QGIS_VERSION,
-        "python_version": platform.python_version(),
-        "python_major": sys.version_info.major,
-        "python_minor": sys.version_info.minor,
-        "qt_version": QT_VERSION_STR,
-    }))
-finally:
-    application.exitQgis()
+
+def library_versions():
+    versions = {}
+    try:
+        from osgeo import gdal, osr
+        versions["gdal_version"] = gdal.VersionInfo("RELEASE_NAME")
+        versions["proj_version"] = ".".join(map(str, (
+            osr.GetPROJVersionMajor(), osr.GetPROJVersionMinor(),
+            osr.GetPROJVersionMicro(),
+        )))
+    except (ImportError, AttributeError, OSError, RuntimeError):
+        pass
+    geos_version = getattr(Qgis, "geosVersion", None)
+    try:
+        versions["geos_version"] = geos_version()
+    except (TypeError, RuntimeError):
+        pass
+    return versions
+
+with TemporaryDirectory(prefix="qgsmith-probe-") as profile:
+    application = QgsApplication([], False, profile)
+    application.initQgis()
+    try:
+        print(json.dumps({
+            "prefix": QgsApplication.prefixPath(),
+            "standard_plugins_path": os.path.join(
+                QgsApplication.pkgDataPath(), "python", "plugins"),
+            "version": Qgis.QGIS_VERSION,
+            "python_version": platform.python_version(),
+            "python_major": sys.version_info.major,
+            "python_minor": sys.version_info.minor,
+            "qt_version": qVersion(),
+            "pyqt_version": PYQT_VERSION_STR,
+            **library_versions(),
+        }))
+    finally:
+        application.exitQgis()
 """
 
-_FLATPAK_PROBE_SCRIPT = """\
-import json
-import os
-import platform
-import sys
-from qgis.core import Qgis, QgsApplication
-from qgis.PyQt.QtCore import QT_VERSION_STR
-
-QgsApplication.setPrefixPath("/app", True)
-application = QgsApplication([], False)
-application.initQgis()
-try:
-    print(json.dumps({
-        "prefix": QgsApplication.prefixPath(),
-        "standard_plugins_path": os.path.join(
-            QgsApplication.pkgDataPath(), "python", "plugins"),
-        "version": Qgis.QGIS_VERSION,
-        "python_version": platform.python_version(),
-        "python_major": sys.version_info.major,
-        "python_minor": sys.version_info.minor,
-        "qt_version": QT_VERSION_STR,
-    }))
-finally:
-    application.exitQgis()
-"""
+_FLATPAK_PROBE_SCRIPT = _PROBE_SCRIPT.replace(
+    'prefix = os.environ.get("QGIS_PREFIX_PATH")\n'
+    "if prefix:\n"
+    "    QgsApplication.setPrefixPath(prefix, True)",
+    'QgsApplication.setPrefixPath("/app", True)',
+)
 
 
 @dataclass(frozen=True)
@@ -86,6 +101,10 @@ class ProbeResult:
     python_major: int
     python_minor: int
     qt_version: str
+    pyqt_version: str | None = None
+    gdal_version: str | None = None
+    geos_version: str | None = None
+    proj_version: str | None = None
 
 
 class QgisProbe:
@@ -107,24 +126,34 @@ class QgisProbe:
         return self._probe_python(candidate)
 
     def _probe_flatpak(self, candidate: QgisCandidate) -> QgisEnvironment:
+        if not candidate.command.arguments:
+            raise QgisProbeError(
+                "Select a QGIS Flatpak installation by version or distribution"
+            )
+        app_id = candidate.command.arguments[-1]
         command = QgisCommand(
             candidate.command.executable,
             (
                 "run",
                 "--command=python3",
-                candidate.command.arguments[-1],
+                *flatpak_runtime_options(app_id),
+                app_id,
             ),
         )
         return self._run_python_probe(
             candidate,
             command,
-            env=None,
+            env=_probe_host_environment(),
             script=_FLATPAK_PROBE_SCRIPT,
         )
 
     def _probe_python(self, candidate: QgisCandidate) -> QgisEnvironment:
-        candidates = self.resolve_python_candidates(
-            candidate.command.executable
+        launcher = candidate.command.executable
+        candidates = dict.fromkeys(
+            (
+                *self.resolve_python_candidates(launcher),
+                *self.resolve_python_candidates(launcher.resolve()),
+            )
         )
         if not candidates:
             raise QgisProbeError(
@@ -136,7 +165,9 @@ class QgisProbe:
             command = QgisCommand(python)
             try:
                 return self._run_python_probe(
-                    candidate, command, env=self._environment(candidate)
+                    candidate,
+                    command,
+                    env=runtime_environment(launcher, python, for_probe=True),
                 )
             except QgisProbeError as error:
                 errors.append(f"{python}: {error}")
@@ -145,40 +176,28 @@ class QgisProbe:
             + "\n  ".join(errors)
         )
 
-    @staticmethod
-    def _prefix_env(candidate: QgisCandidate) -> dict[str, str]:
-        env = os.environ.copy()
-        if platform.system() not in ("Windows", "Darwin"):
-            env.setdefault("QT_QPA_PLATFORM", "offscreen")
-        executable = candidate.command.executable
-        parent = executable.parent
-        # OSGeo4W/standalone layouts put QGIS root above "bin/"; on POSIX the
-        # binary usually lives in /usr/bin so the prefix is /usr.
-        if parent.name.lower() == "bin":
-            prefix = parent.parent
-        else:
-            prefix = parent
-        env.setdefault("QGIS_PREFIX_PATH", str(prefix))
-        return env
-
     def _run_python_probe(
         self,
         candidate: QgisCandidate,
         python_command: QgisCommand,
-        env: dict[str, str] | None,
+        env: dict[str, str],
         script: str = _PROBE_SCRIPT,
     ) -> QgisEnvironment:
-        command = python_command.invocation("-c", script)
         try:
-            result = self._run(
-                command,
-                check=False,
-                capture_output=True,
-                stdin=subprocess.DEVNULL,
-                text=True,
-                timeout=30,
-                env=env,
-            )
+            with TemporaryDirectory(prefix="qgsmith-probe-") as cwd:
+                command = python_command.invocation("-s", "-B", "-c", script)
+                if self._is_flatpak(python_command):
+                    command = (*command[:2], "--cwd=/", *command[2:])
+                result = self._run(
+                    command,
+                    check=False,
+                    capture_output=True,
+                    stdin=subprocess.DEVNULL,
+                    text=True,
+                    timeout=30,
+                    env=env,
+                    cwd=cwd,
+                )
         except (OSError, subprocess.SubprocessError) as error:
             raise QgisProbeError(f"Could not start Python: {error}") from error
         if result.returncode != 0:
@@ -197,6 +216,10 @@ class QgisProbe:
             qt_version=probe_result.qt_version,
             source=candidate.source,
             environment_type=candidate.environment_type,
+            pyqt_version=probe_result.pyqt_version,
+            gdal_version=probe_result.gdal_version,
+            geos_version=probe_result.geos_version,
+            proj_version=probe_result.proj_version,
         )
 
     @staticmethod
@@ -214,9 +237,7 @@ class QgisProbe:
         system_name = system_name or platform.system()
         if system_name == "Windows":
             candidates: list[Path] = []
-            layout = QgisProbe._layout_directories(
-                qgis_executable, system_name
-            )
+            layout = windows_layout(qgis_executable, system_name)
             if layout is not None:
                 _, apps_dir, _ = layout
                 candidates.extend(
@@ -245,7 +266,11 @@ class QgisProbe:
         for directory in directories:
             for pattern in ("python3.*", "python3", "python"):
                 for path in sorted(directory.glob(pattern)):
-                    if path.is_file() and path not in seen:
+                    if (
+                        re.fullmatch(r"python(?:3(?:\.\d+)?)?", path.name)
+                        and path.is_file()
+                        and path not in seen
+                    ):
                         seen.add(path)
                         candidates.append(path)
         return tuple(candidates)
@@ -279,6 +304,10 @@ class QgisProbe:
             python_major=major,
             python_minor=minor,
             qt_version=value["qt_version"],
+            pyqt_version=_optional_version(value, "pyqt_version"),
+            gdal_version=_optional_version(value, "gdal_version"),
+            geos_version=_optional_version(value, "geos_version"),
+            proj_version=_optional_version(value, "proj_version"),
         )
 
     @staticmethod
@@ -361,72 +390,14 @@ class QgisProbe:
     def _is_flatpak(command: QgisCommand) -> bool:
         return command.executable.name.lower().startswith("flatpak")
 
-    @staticmethod
-    def _layout_directories(
-        executable: Path,
-        system_name: str | None = None,
-    ) -> tuple[Path, Path, Path | None] | None:
-        """Locate the install root, apps and QGIS prefix on Windows."""
-        system_name = system_name or platform.system()
-        if system_name != "Windows":
-            return None
-        bin_dir = executable.parent
-        install_root = (
-            bin_dir.parent if bin_dir.name.lower() == "bin" else bin_dir
-        )
-        apps_dir = (
-            install_root
-            if install_root.name.lower() == "apps"
-            else install_root / "apps"
-        )
-        if not apps_dir.is_dir():
-            return None
-        prefix: Path | None = None
-        for name in ("qgis-ltr", "qgis", "qgis-dev", "ngqgis"):
-            candidate = apps_dir / name
-            if (candidate / "python").is_dir():
-                prefix = candidate
-                break
-        if prefix is None:
-            for candidate in sorted(apps_dir.iterdir()):
-                if (candidate / "python" / "qgis").is_dir():
-                    prefix = candidate
-                    break
-        return install_root, apps_dir, prefix
 
-    @staticmethod
-    def _environment(candidate: QgisCandidate) -> dict[str, str]:
-        env = os.environ.copy()
-        executable = candidate.command.executable
-        directories = QgisProbe._layout_directories(executable)
-        if directories is None:
-            return env
-        install_root, apps_dir, prefix = directories
-        path_parts: list[Path] = [install_root / "bin"]
-        if prefix is not None:
-            env["QGIS_PREFIX_PATH"] = str(prefix)
-            path_parts.extend((prefix / "bin", prefix / "python"))
-            env.setdefault("QT_PLUGIN_PATH", str(prefix / "qtplugins"))
-        for qt in ("qt6", "qt5"):
-            qt_bin = apps_dir / qt / "bin"
-            if qt_bin.is_dir():
-                path_parts.append(qt_bin)
-        for python_dir in sorted(apps_dir.glob("Python*")):
-            if python_dir.is_dir():
-                path_parts.extend((python_dir, python_dir / "Scripts"))
-        path_value = os.pathsep.join(
-            str(path) for path in path_parts if path.is_dir()
-        )
-        existing_path = env.get("PATH") or env.get("Path") or ""
-        env["PATH"] = os.pathsep.join(
-            part for part in (path_value, existing_path) if part
-        )
-        env.pop("Path", None)
-        if prefix is not None:
-            existing_pythonpath = env.get("PYTHONPATH")
-            env["PYTHONPATH"] = os.pathsep.join(
-                part
-                for part in (str(prefix / "python"), existing_pythonpath)
-                if part
-            )
-        return env
+def _optional_version(value: dict[str, object], key: str) -> str | None:
+    version = value.get(key)
+    return version if isinstance(version, str) and version else None
+
+
+def _probe_host_environment() -> dict[str, str]:
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    return env

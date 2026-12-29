@@ -22,6 +22,7 @@ from qgsmith.features.i18n.compilation.compiler import (
 )
 from qgsmith.features.i18n.setup import FILES as RUNTIME_FILES
 from qgsmith.features.i18n.setup import RECEIPT as RUNTIME_RECEIPT
+from qgsmith.features.i18n.xml import parse
 from qgsmith.features.project.context import ProjectContext
 from qgsmith.features.project.metadata import metadata_files
 from qgsmith.features.project.paths import matches, output_path, relative_path
@@ -328,8 +329,9 @@ class PluginBuilder:
 
     @staticmethod
     def form_references(form: Path) -> set[Path]:
+        """List QRC dependencies, including references to missing files."""
         try:
-            root = ET.parse(form).getroot()
+            root = parse(form.read_bytes())
         except ET.ParseError as error:
             raise ValueError(f"{form}: {error}") from error
         return {

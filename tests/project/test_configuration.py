@@ -90,3 +90,24 @@ def test_invalid_json_raises(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigurationError, match="Invalid JSON"):
         ConfigurationCache(tmp_path).read()
+
+
+def test_configuration_rejects_symlink_to_another_project(tmp_path):
+    foreign = ConfigurationCache(tmp_path / "other project")
+    foreign.write(Configuration())
+    before = foreign.path.read_bytes()
+    project = tmp_path / "project"
+    project.mkdir()
+    try:
+        (project / ".qgsmith").symlink_to(
+            foreign.path.parent, target_is_directory=True
+        )
+    except (NotImplementedError, OSError):
+        pytest.skip("Directory symlinks are unavailable")
+    cache = ConfigurationCache(project)
+
+    with pytest.raises(ConfigurationError, match="symbolic link"):
+        cache.read_or_default()
+    with pytest.raises(ConfigurationError, match="symbolic link"):
+        cache.write(Configuration(active="nextgis"))
+    assert foreign.path.read_bytes() == before

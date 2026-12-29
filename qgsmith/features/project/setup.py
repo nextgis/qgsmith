@@ -7,14 +7,17 @@ from functools import partial
 from pathlib import Path
 
 from qgsmith.features.profile.probe import (
+    ProfileKind,
     QgisProfile,
     QgisProfileProbe,
     QgisProfiles,
 )
+from qgsmith.features.profile.resolver import ProfileCatalog
 from qgsmith.features.qgis.distribution import environment_distribution
 from qgsmith.features.qgis.models import QgisCommand, QgisEnvironment
 from qgsmith.features.qgis.selection import (
     QgisEnvironmentSelector,
+    QgisSelectorInputError,
     same_command,
 )
 from qgsmith.features.qgis.service import QgisDiscoveryService
@@ -61,6 +64,7 @@ class InitOptions:
         | None
     ) = None
     select_profile: Callable[[QgisProfiles], QgisProfile] | None = None
+    profile_kind: ProfileKind | None = None
 
 
 class ProjectConfigurator:
@@ -93,37 +97,85 @@ class ProjectConfigurator:
         log = progress or (lambda _: None)
         step = stage or (lambda _: nullcontext())
         existing = self._configuration.read_or_default()
+        if options.qgis is None and existing.installation is not None:
+            with step("Checking selected QGIS runtime"):
+                environment = self._discovery_service.probe_command(
+                    existing.installation
+                )
+        else:
+            environment = self._select_environment(
+                options, existing, step, log
+            )
+        return self._configure(environment, existing, options, step, log)
+
+    def _select_environment(
+        self,
+        options: InitOptions,
+        existing: Configuration,
+        step: Callable[[str], AbstractContextManager],
+        log: Callable[[str], None],
+    ) -> QgisEnvironment:
         with step("Discovering QGIS runtimes"):
             report = self._discovery_service.discover_with_report()
         for failure in report.failures:
             log(f"::   probe failed: {failure}")
-        environment = QgisEnvironmentSelector(report.environments).select(
-            options.qgis,
-            preferred=existing.preferred_command,
-            choose=partial(
-                options.select_environment, existing.preferred_command
+        try:
+            return QgisEnvironmentSelector(report.environments).select(
+                options.qgis,
+                preferred=existing.preferred_command,
+                choose=partial(
+                    options.select_environment, existing.preferred_command
+                )
+                if options.select_environment is not None
+                else None,
             )
-            if options.select_environment is not None
-            else None,
-        )
+        except QgisSelectorInputError:
+            path = Path(options.qgis) if options.qgis else None
+            if (
+                path is None
+                or not path.is_absolute()
+                or not path.is_file()
+                or any(
+                    env.command.executable.resolve() == path.resolve()
+                    for env in report.environments
+                )
+            ):
+                raise
+            with step("Checking selected QGIS runtime"):
+                return self._discovery_service.probe_command(QgisCommand(path))
+
+    def _configure(
+        self,
+        environment: QgisEnvironment,
+        existing: Configuration,
+        options: InitOptions,
+        step: Callable[[str], AbstractContextManager],
+        log: Callable[[str], None],
+    ) -> Configuration:
         distribution = environment_distribution(environment)
         log(f":: Selected QGIS {environment.version} ({distribution})")
         log(f"::   QGIS:   {environment.command.executable}")
         log(f"::   Python: {environment.python_command.executable}")
-        with step(f"Reading QGIS {environment.version} profiles"):
-            profiles = self._profile_probe.probe(environment)
         saved = existing.targets.get(distribution)
-        name = options.profile
-        if (
-            name is None
-            and saved
-            and same_command(saved.command, environment.command)
-        ):
-            name = saved.profile
-        if name is None and options.select_profile is not None:
-            profile = options.select_profile(profiles)
-        else:
-            profile = self._select_profile(profiles, name)
+        if saved and not same_command(saved.command, environment.command):
+            saved = None
+        kind = options.profile_kind
+        if saved and options.profile is None:
+            kind = kind or saved.selected_profile.kind
+        with step(f"Reading QGIS {environment.version} profiles"):
+            user_profiles = (
+                self._profile_probe.probe(environment)
+                if kind is not ProfileKind.ISOLATED
+                else None
+            )
+            catalog = ProfileCatalog(
+                user_root=user_profiles.root if user_profiles else None,
+                project_root=self._project.root,
+                user_profiles=user_profiles.profiles
+                if user_profiles
+                else None,
+            )
+        profile = self._select_profile(catalog, options, kind, saved)
         log(
             f":: Selected profile: {profile.name} "
             f"({profile.plugins_directory})"
@@ -132,18 +184,18 @@ class ProjectConfigurator:
             distribution=distribution,
             command=environment.command,
             profile=profile.name,
-            profiles_root=profiles.root,
+            profiles_root=catalog.root(profile.kind),
             profile_dir=profile.directory,
             plugins_dir=profile.plugins_directory,
+            profile_kind=profile.kind,
         )
         if options.confirm_target is not None:
             options.confirm_target(target)
-        updated_targets = dict(existing.targets)
-        updated_targets[distribution] = target
-        configuration = Configuration(
-            targets=updated_targets,
-            active=distribution,
-        )
+        if self._configuration.read_or_default() != existing:
+            raise InitError(
+                "Project selection changed during setup; try again"
+            )
+        configuration = existing.with_target(target)
         self._configuration.write(configuration)
         if not options.no_vscode:
             try:
@@ -156,18 +208,25 @@ class ProjectConfigurator:
         return configuration
 
     def _select_profile(
-        self, profiles: QgisProfiles, profile_name: str | None
+        self,
+        catalog: ProfileCatalog,
+        options: InitOptions,
+        kind: ProfileKind | None,
+        saved: QgisTarget | None,
     ) -> QgisProfile:
-        if profile_name is not None:
-            return profiles.by_name(profile_name)
-        for profile in profiles.profiles:
-            if profile.name == "default":
-                return profile
-        available = ", ".join(p.name for p in profiles.profiles)
-        raise InitError(
-            f"No default QGIS profile found; pass --profile with one of: "
-            f"{available}"
-        )
+        scope = kind or ProfileKind.USER
+        saved_profile = saved.selected_profile if saved else None
+        if (
+            options.profile is None
+            and (saved_profile is None or saved_profile.kind is not kind)
+            and options.select_profile is not None
+        ):
+            profiles = QgisProfiles(catalog.root(scope), catalog.list(scope))
+            profile = options.select_profile(profiles)
+            if profile not in profiles.profiles:
+                raise InitError("Choose one of the listed QGIS profiles")
+            return catalog.resolve(profile.name, profile.kind)
+        return catalog.resolve(options.profile, kind, saved=saved_profile)
 
     def _configure_vscode(self, environment: QgisEnvironment) -> None:
         VscodeConfigurator(self._project).configure(

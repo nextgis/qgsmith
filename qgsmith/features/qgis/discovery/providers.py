@@ -103,6 +103,8 @@ class FlatpakProvider(QgisDiscoveryProvider):
             ("--command=ngqgis",),
             QgisEnvironmentType.NEXTGIS_FLATPAK,
         ),
+        ("com.nextgis.ngqgis.ltr", (), QgisEnvironmentType.NEXTGIS_FLATPAK),
+        ("com.nextgis.ngqgis.edge", (), QgisEnvironmentType.NEXTGIS_FLATPAK),
     )
 
     def __init__(

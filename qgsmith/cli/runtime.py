@@ -38,6 +38,7 @@ from qgsmith.features.project.creation.initializer import (
 )
 from qgsmith.features.project.metadata import MetadataError
 from qgsmith.features.project.setup import InitError
+from qgsmith.features.qgis.probe import QgisProbeError
 from qgsmith.features.qgis.selection import QgisSelectionError
 from qgsmith.features.tools.gitignore import GitignoreDownloadError
 from qgsmith.features.tools.pre_commit import PreCommitInstallationError
@@ -101,6 +102,7 @@ EXPECTED = (
     PublicationError,
     PublicSourceError,
     QgisProfileError,
+    QgisProbeError,
     QgisSelectionError,
     SyntaxError,
     TOMLKitError,

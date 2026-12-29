@@ -1,4 +1,6 @@
 import platform
+import subprocess
+import sys
 from pathlib import Path
 from subprocess import CompletedProcess
 
@@ -112,6 +114,22 @@ def test_flatpak_provider_uses_ngqgis_for_nextgis_qgis() -> None:
     )
 
 
+def test_flatpak_provider_keeps_nextgis_channel_launchers() -> None:
+    provider = FlatpakProvider(
+        which=lambda _: "/usr/bin/flatpak",
+        run=lambda *_args, **_kwargs: CompletedProcess(
+            [], 0, "com.nextgis.ngqgis.ltr\ncom.nextgis.ngqgis.edge\n", ""
+        ),
+    )
+
+    assert {
+        candidate.command.arguments for candidate in provider.discover()
+    } == {
+        ("run", "com.nextgis.ngqgis.ltr"),
+        ("run", "com.nextgis.ngqgis.edge"),
+    }
+
+
 def test_linux_factory_does_not_probe_appimages() -> None:
     providers = QgisDiscoveryProviderFactory.for_linux(Path("/home/tester"))
 
@@ -203,6 +221,7 @@ def test_parse_probe_output_ignores_other_qgis_output() -> None:
 
 _SUFFIX = ".exe" if platform.system() == "Windows" else ""
 
+
 def test_probe_uses_python_without_starting_qgis(tmp_path: Path) -> None:
     qgis = tmp_path / "bin" / "qgis"
     qgis.parent.mkdir()
@@ -230,9 +249,51 @@ def test_probe_uses_python_without_starting_qgis(tmp_path: Path) -> None:
 
     assert captured
     assert captured[0][0] == str(python)
-    assert captured[0][1:3] == ("-c", _PROBE_SCRIPT)
+    assert captured[0][1:] == ("-s", "-B", "-c", _PROBE_SCRIPT)
     assert environment.python_command == QgisCommand(python)
     assert environment.version == "3.40"
+
+
+def test_probe_isolates_imports_and_bytecode(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    user_modules = tmp_path / "user modules"
+    install = tmp_path / "install"
+    qgis = install / "bin" / "qgis"
+    bindings = install / "python"
+    for path in (project, user_modules, qgis.parent, bindings):
+        path.mkdir(parents=True)
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PYTHONPATH", str(user_modules))
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    (project / "qgis.py").write_text("raise RuntimeError('project import')")
+    (user_modules / "qgis.py").write_text("raise RuntimeError('user import')")
+    (bindings / "qgis.py").write_text("VERSION = '4.4.0'")
+    monkeypatch.setattr(
+        QgisProbe,
+        "resolve_python_candidates",
+        lambda *_args: (Path(sys.executable),),
+    )
+    directories = []
+
+    def run(command, **kwargs):
+        directories.append(Path(kwargs["cwd"]))
+        assert directories[0] != project and directories[0].is_dir()
+        assert kwargs["env"]["PYTHONPATH"] == str(bindings)
+        script = (
+            "import qgis; assert qgis.VERSION == '4.4.0'; "
+            'print(\'{"prefix":"/install","standard_plugins_path":"/p",\''
+            '\'"version":"4.4.0","python_version":"3.12",\''
+            '\'"python_major":3,"python_minor":12,"qt_version":"6"}\')'
+        )
+        return subprocess.run((*command[:-1], script), **kwargs)
+
+    environment = QgisProbe(run=run).probe(
+        QgisCandidate(QgisCommand(qgis), "test")
+    )
+
+    assert environment.version == "4.4.0"
+    assert not list(tmp_path.rglob("__pycache__"))
+    assert not directories[0].exists()
 
 
 def test_probe_rejects_qgis_process_without_starting_subprocess() -> None:
@@ -308,7 +369,9 @@ def test_resolve_python_prefers_matching_windows_standalone_version(
     ) == (qgis_executable.parent.parent / "apps" / "Python312" / "python.exe")
 
 
-def test_flatpak_probe_runs_inline_python_inside_sandbox(tmp_path: Path) -> None:
+def test_flatpak_probe_runs_inline_python_inside_sandbox(
+    tmp_path: Path,
+) -> None:
     flatpak = tmp_path / "flatpak"
     flatpak.touch()
     captured_command: tuple[str, ...] | None = None
@@ -328,7 +391,9 @@ def test_flatpak_probe_runs_inline_python_inside_sandbox(tmp_path: Path) -> None
         )
 
     candidate = QgisCandidate(
-        QgisCommand(flatpak, ("run", "--command=ngqgis", "com.nextgis.ngqgis")),
+        QgisCommand(
+            flatpak, ("run", "--command=ngqgis", "com.nextgis.ngqgis")
+        ),
         "Flatpak",
         QgisEnvironmentType.NEXTGIS_FLATPAK,
     )
@@ -336,16 +401,22 @@ def test_flatpak_probe_runs_inline_python_inside_sandbox(tmp_path: Path) -> None
     environment = QgisProbe(run=run).probe(candidate)
 
     assert captured_command is not None
-    assert captured_command[:5] == (
+    assert captured_command[:-1] == (
         str(flatpak),
         "run",
+        "--cwd=/",
         "--command=python3",
         "com.nextgis.ngqgis",
+        "-s",
+        "-B",
         "-c",
     )
-    assert "import os" in captured_command[5]
-    assert 'QgsApplication.setPrefixPath("/app", True)' in captured_command[5]
-    assert "application = QgsApplication([], False)" in captured_command[5]
+    assert "import os" in captured_command[-1]
+    assert 'QgsApplication.setPrefixPath("/app", True)' in captured_command[-1]
+    assert (
+        "application = QgsApplication([], False, profile)"
+        in captured_command[-1]
+    )
     assert environment.python_command == QgisCommand(
         flatpak,
         ("run", "--command=python3", "com.nextgis.ngqgis"),
@@ -425,6 +496,12 @@ def test_service_pairs_nextgis_process_and_deduplicates_launchers() -> None:
 
     assert len(environments) == 1
     assert environments[0].process_command == process.command
+    distinct = service.discover_with_report(distinct_launchers=True)
+    assert [item.command for item in distinct.environments] == [
+        first_launcher.command,
+        second_launcher.command,
+    ]
+
 
 def test_resolve_python_candidates_finds_windows_standalone(
     tmp_path: Path,
@@ -458,9 +535,7 @@ def test_resolve_python_candidates_finds_osgeo4w(
 
 def test_discover_with_report_lists_failures() -> None:
     broken = QgisCandidate(QgisCommand(Path("/bad/qgis")), "broken")
-    service = QgisDiscoveryService(
-        (_Candidates((broken,)),), _Probe()
-    )
+    service = QgisDiscoveryService((_Candidates((broken,)),), _Probe())
 
     report = service.discover_with_report()
 

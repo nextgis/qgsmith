@@ -48,15 +48,20 @@ class BuildDirectory:
         release: bool = False,
         force: bool = False,
         clean: bool = False,
+        check_inputs: Callable[[frozenset[Path]], None] | None = None,
     ) -> tuple[BuildResult, Path]:
         """Publish the shared payload and return its manifest and root.
 
         :param force: Run generators again, preserving ownership checks.
         :param clean: Remove only verified build files before generation.
+        :param check_inputs: Reject unsuitable inputs before publication.
         """
         try:
             with self.prepared(
-                release=release, force=force, clean=clean
+                release=release,
+                force=force,
+                clean=clean,
+                check_inputs=check_inputs,
             ) as result:
                 return result, self.root
         except CommitError as error:

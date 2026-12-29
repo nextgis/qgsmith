@@ -177,16 +177,16 @@ def test_setup_asks_only_in_tty_for_same_version_installations(
         )
         for path in (tmp_path / "First QGIS", tmp_path / "Second QGIS")
     )
-    profile = QgisProfile(
-        "default", tmp_path / "profile", tmp_path / "profile/plugins"
-    )
+    directory = tmp_path / "profiles/default"
+    directory.mkdir(parents=True)
+    profile = QgisProfile("default", directory, directory / "python/plugins")
     monkeypatch.setattr(
         "qgsmith.features.project.setup.QgisDiscoveryService.discover_with_report",
         lambda self: DiscoveryReport((), environments),
     )
     monkeypatch.setattr(
         "qgsmith.features.project.setup.QgisProfileProbe.probe",
-        lambda self, env: QgisProfiles(tmp_path, (profile,)),
+        lambda self, env: QgisProfiles(directory.parent, (profile,)),
     )
     args = [
         "--project",
@@ -465,16 +465,16 @@ def test_project_setup_reports_partial_results(tmp_path, monkeypatch, phase):
         "6",
         "test",
     )
-    profile = QgisProfile(
-        "default", tmp_path / "profile", tmp_path / "profile/plugins"
-    )
+    directory = tmp_path / "profiles/default"
+    directory.mkdir(parents=True)
+    profile = QgisProfile("default", directory, directory / "python/plugins")
     monkeypatch.setattr(
         "qgsmith.features.project.setup.QgisDiscoveryService.discover_with_report",
         lambda self: DiscoveryReport((), (environment,)),
     )
     monkeypatch.setattr(
         "qgsmith.features.project.setup.QgisProfileProbe.probe",
-        lambda self, env: QgisProfiles(tmp_path, (profile,)),
+        lambda self, env: QgisProfiles(directory.parent, (profile,)),
     )
 
     def blocked(*args):
@@ -584,16 +584,16 @@ def test_setup_refreshes_discovery_instead_of_trusting_saved_environment(
         probes.append(tuple(available))
         return DiscoveryReport((), tuple(available))
 
-    profile = QgisProfile(
-        "default", tmp_path / "profile", tmp_path / "profile/plugins"
-    )
+    directory = tmp_path / "profiles/default"
+    directory.mkdir(parents=True)
+    profile = QgisProfile("default", directory, directory / "python/plugins")
     monkeypatch.setattr(
         "qgsmith.features.project.setup.QgisDiscoveryService.discover_with_report",
         discover,
     )
     monkeypatch.setattr(
         "qgsmith.features.project.setup.QgisProfileProbe.probe",
-        lambda self, env: QgisProfiles(tmp_path, (profile,)),
+        lambda self, env: QgisProfiles(directory.parent, (profile,)),
     )
     command = [
         "--project",
@@ -613,6 +613,56 @@ def test_setup_refreshes_discovery_instead_of_trusting_saved_environment(
         (tmp_path / "maps/.qgsmith/configure.json").read_text()
     )
     assert "venv" not in config and "discovered" not in config["qgis"]
+
+
+def test_setup_uses_saved_non_discovered_installation(tmp_path, monkeypatch):
+    from qgsmith.features.qgis.service import QgisDiscoveryService
+
+    monkeypatch.chdir(tmp_path)
+    project = tmp_path / "maps"
+    project.mkdir()
+    (project / "pyproject.toml").write_text('[project]\nname = "maps"\n')
+    directory = tmp_path / "profiles/default"
+    directory.mkdir(parents=True)
+    command = QgisCommand(tmp_path / "custom-qgis")
+    environment = QgisEnvironment(
+        command,
+        tmp_path,
+        tmp_path / "plugins",
+        "4.4",
+        QgisCommand(tmp_path / "python"),
+        "3",
+        "6",
+        "test",
+    )
+    cache = ConfigurationCache(project)
+    cache.write(Configuration(installation=command))
+    monkeypatch.setattr(
+        QgisDiscoveryService,
+        "probe_command",
+        lambda self, selected: environment,
+    )
+    monkeypatch.setattr(
+        QgisDiscoveryService,
+        "discover_with_report",
+        lambda self: pytest.fail(
+            "Setup substituted discovery for the saved launcher"
+        ),
+    )
+    monkeypatch.setattr(
+        "qgsmith.features.project.setup.QgisProfileProbe.probe",
+        lambda self, env: QgisProfiles(
+            directory.parent,
+            (QgisProfile("default", directory, directory / "python/plugins"),),
+        ),
+    )
+    result = runner.invoke(
+        app,
+        ["--project", "maps", "project", "setup", "--no-vscode", "--no-input"],
+    )
+    assert result.exit_code == 0, result.output
+    assert cache.read().installation == command
+    assert cache.read().active_target.profile_dir == directory
 
 
 def test_qgis_selector_is_shared_by_setup_tools_and_plugin(
@@ -647,16 +697,16 @@ def test_qgis_selector_is_shared_by_setup_tools_and_plugin(
 
     second = replace(first, command=QgisCommand(tmp_path / "other/qgis"))
     available = [first]
-    profile = QgisProfile(
-        "default", tmp_path / "profile", tmp_path / "profile/plugins"
-    )
+    directory = tmp_path / "profiles/default"
+    directory.mkdir(parents=True)
+    profile = QgisProfile("default", directory, directory / "python/plugins")
     monkeypatch.setattr(
         "qgsmith.features.qgis.service.QgisDiscoveryService.discover_with_report",
         lambda self: DiscoveryReport((), tuple(available)),
     )
     monkeypatch.setattr(
         "qgsmith.features.project.setup.QgisProfileProbe.probe",
-        lambda self, env: QgisProfiles(tmp_path, (profile,)),
+        lambda self, env: QgisProfiles(directory.parent, (profile,)),
     )
     monkeypatch.setattr(
         "qgsmith.cli.commands.tools.GithubGitignoreSource.fetch",
@@ -676,9 +726,17 @@ def test_qgis_selector_is_shared_by_setup_tools_and_plugin(
             run = runner.invoke(app, [*prefix, *command, "--qgis", selector])
             assert run.exit_code == 1 and "Ambiguous QGIS" in run.stderr
     available.remove(first)
+    monkeypatch.setattr(
+        "qgsmith.features.qgis.service.QgisDiscoveryService.probe_command",
+        lambda self, command: first,
+    )
     for command in (setup, tools, install):
         run = runner.invoke(app, [*prefix, *command, "--qgis", "./qgis-link"])
-        assert run.exit_code == 1 and "No QGIS runtime matches" in run.stderr
+        if command == tools:
+            assert run.exit_code == 1
+            assert "No QGIS runtime matches" in run.stderr
+        else:
+            assert run.exit_code == 0, run.output
 
 
 def test_uninstall_yes_requires_active_when_multiple_targets_exist(
@@ -823,12 +881,13 @@ def test_uninstall_cli_decline_retains_files_and_no_input_does_not_read(
 @pytest.mark.parametrize(
     "group,commands",
     [
-        ("project", "create setup info check build clean"),
-        ("plugin", "install uninstall"),
+        ("project", "create setup info check build watch clean"),
+        ("plugin", "install uninstall enable disable load unload reload info"),
         ("package", "build info check publish"),
         ("tools", "list setup check"),
-        ("qgis", "list"),
-        ("forms", "list check compile"),
+        ("qgis", "list info use run ps stop restart python shell"),
+        ("profile", "list create info use remove"),
+        ("forms", "list check compile preview"),
         ("resources", "list check compile"),
         (
             "i18n",
@@ -1073,6 +1132,7 @@ def test_setup_uses_existing_default_and_leaves_existing_venv(
     )
     discovery = DiscoveryReport((), (environment,))
     base = tmp_path / "profiles"
+    (base / "other").mkdir(parents=True)
     other = QgisProfile("other", base / "other", base / "other/plugins")
     default = QgisProfile(
         "default", base / "default", base / "default/plugins"
@@ -1096,6 +1156,11 @@ def test_setup_uses_existing_default_and_leaves_existing_venv(
     failed = runner.invoke(app, command)
     assert failed.exit_code == 1 and "No default QGIS profile" in failed.stderr
     assert not Path("maps/.qgsmith").exists()
+    (base / "default").mkdir()
+    monkeypatch.setattr(
+        "qgsmith.features.project.setup.QgisDiscoveryService.probe_command",
+        lambda self, command: environment,
+    )
     monkeypatch.setattr(
         "qgsmith.features.project.setup.QgisProfileProbe.probe",
         lambda self, env: QgisProfiles(base, (other, default)),
@@ -1110,4 +1175,5 @@ def test_setup_uses_existing_default_and_leaves_existing_venv(
     result = runner.invoke(app, command)
     assert result.exit_code == 0
     assert config.stat().st_ino == stat.st_ino
-    assert marker.read_bytes() == b"existing environment" and not base.exists()
+    assert marker.read_bytes() == b"existing environment"
+    assert not list((base / "default").iterdir())

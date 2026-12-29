@@ -2,6 +2,7 @@ import os
 import posixpath
 import re
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -131,6 +132,25 @@ def is_declared_qrc_input(project: ProjectContext, target: Path) -> bool:
     return False
 
 
+def qrc_watch_paths(path: Path) -> Iterator[Path]:
+    """Yield existing and missing resource inputs referenced by a QRC.
+
+    Watch must detect a missing input being restored, even when the collection
+    cannot presently be compiled. Directory references also include new files.
+    """
+    root = _read_qrc(path, str(path))
+    for node in root.findall("qresource/file"):
+        source = _qrc_source(path, str(path), node, resolve=False)
+        yield source
+        if source.is_dir():
+            for directory in _directory_tree(source, frozenset()):
+                yield from (
+                    file
+                    for file in directory.iterdir()
+                    if not file.name.startswith(".")
+                )
+
+
 def _includes_qrc_target(source: Path, target: Path) -> bool:
     return source == target or (
         source.is_dir()
@@ -194,11 +214,14 @@ def _qrc_entries(
     return tuple(seen.values())
 
 
-def _qrc_source(path: Path, origin: str, node: ET.Element) -> Path:
+def _qrc_source(
+    path: Path, origin: str, node: ET.Element, *, resolve: bool = True
+) -> Path:
     body = (node.text or "").strip()
     if node.tag != "file" or len(node) or not body:
         raise ValueError(f"{origin}: expected a resource file path")
-    return (path.parent / body).resolve()
+    source = path.parent / body
+    return source.resolve() if resolve else source
 
 
 def _qrc_files(

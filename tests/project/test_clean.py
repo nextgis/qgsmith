@@ -307,7 +307,10 @@ def test_editable_install_pins_zip_after_removing_declaration_and_profile(
 ):
     archive = PluginPackager(project).pack()
     config, original = _declare_archive_input(project, archive)
-    plugins = tmp_path / "outside/default/custom-plugins"
+    settings_root = tmp_path / "outside" / "QGIS4"
+    profile_dir = settings_root / "profiles" / "default"
+    profile_dir.mkdir(parents=True)
+    plugins = profile_dir / "custom-plugins"
     args = ["--project", str(project.root), "plugin", "install", "-e"]
     if explicit_output:
         args.extend(["--output", str(plugins)])
@@ -316,8 +319,8 @@ def test_editable_install_pins_zip_after_removing_declaration_and_profile(
             "test",
             QgisCommand("/unused/qgis"),
             "default",
-            plugins.parent.parent,
-            plugins.parent,
+            settings_root,
+            profile_dir,
             plugins,
         )
         ConfigurationCache(project.root).write(

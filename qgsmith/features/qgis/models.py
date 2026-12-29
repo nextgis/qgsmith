@@ -80,10 +80,14 @@ class QgisEnvironment:
     source: str
     environment_type: QgisEnvironmentType = QgisEnvironmentType.NATIVE
     process_command: QgisCommand | None = None
+    pyqt_version: str | None = None
+    gdal_version: str | None = None
+    geos_version: str | None = None
+    proj_version: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Serialize this environment to the QGIS cache format."""
-        return {
+        value = {
             "command": self.command.to_dict(),
             "prefix": str(self.prefix),
             "standard_plugins_path": str(self.standard_plugins_path),
@@ -99,6 +103,14 @@ class QgisEnvironment:
                 else None
             ),
         }
+        value.update(
+            {
+                key: version
+                for key in _LIBRARY_VERSIONS
+                if (version := getattr(self, key)) is not None
+            }
+        )
+        return value
 
     @classmethod
     def from_dict(cls, value: dict[str, object]) -> "QgisEnvironment":
@@ -133,6 +145,11 @@ class QgisEnvironment:
             isinstance(value.get(field), str) for field in string_fields
         ):
             raise ValueError("QGIS cache environment has invalid fields")
+        if any(
+            value.get(key) is not None and not isinstance(value.get(key), str)
+            for key in _LIBRARY_VERSIONS
+        ):
+            raise ValueError("QGIS library versions must be strings or null")
         try:
             parsed_environment_type = QgisEnvironmentType(environment_type)
         except ValueError as error:
@@ -154,4 +171,17 @@ class QgisEnvironment:
                 if process_command is not None
                 else None
             ),
+            **{
+                key: version
+                for key in _LIBRARY_VERSIONS
+                if isinstance(version := value.get(key), str)
+            },
         )
+
+
+_LIBRARY_VERSIONS = (
+    "pyqt_version",
+    "gdal_version",
+    "geos_version",
+    "proj_version",
+)

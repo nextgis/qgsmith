@@ -1,27 +1,36 @@
 """Query QGIS profiles through the Python interpreter bundled with QGIS."""
 
 import json
-import os
-import platform
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
-from qgsmith.features.qgis.models import QgisEnvironment
+from qgsmith.features.qgis._environment import runtime_environment
+from qgsmith.features.qgis.models import QgisEnvironment, QgisEnvironmentType
 
 
 class QgisProfileError(RuntimeError):
     """Raised when QGIS profiles cannot be queried."""
 
 
+class ProfileKind(str, Enum):
+    """Distinguish a QGIS user profile from a project-local profile."""
+
+    USER = "user"
+    ISOLATED = "isolated"
+
+
 @dataclass(frozen=True)
 class QgisProfile:
-    """One QGIS user profile discovered in the runtime."""
+    """Identify a profile by name, location and storage kind."""
 
     name: str
     directory: Path
     plugins_directory: Path
+    kind: ProfileKind = ProfileKind.USER
+    profiles_root: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -31,48 +40,77 @@ class QgisProfiles:
     root: Path
     profiles: tuple[QgisProfile, ...]
 
-    def by_name(self, name: str) -> QgisProfile:
-        for profile in self.profiles:
-            if profile.name == name:
-                return profile
-        available = ", ".join(profile.name for profile in self.profiles)
-        raise QgisProfileError(
-            f"QGIS profile '{name}' not found; available: {available}"
-        )
-
 
 _PROFILE_SCRIPT = """\
 import json
 import os
+import sys
 
-from qgis.core import QgsApplication, QgsUserProfileManager
+if sys.platform not in ("win32", "darwin"):
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-prefix = os.environ.get("QGIS_PREFIX_PATH")
-if prefix:
-    QgsApplication.setPrefixPath(prefix, True)
-qgs = QgsApplication([], False)
-qgs.initQgis()
-try:
-    default_profile_path = QgsApplication.qgisSettingsDirPath()
-    profiles_root = os.path.dirname(
-        os.path.dirname(default_profile_path.rstrip("/\\\\"))
+from qgis.core import Qgis, QgsApplication, QgsUserProfileManager
+from qgis.PyQt.QtCore import QSettings, QStandardPaths
+
+# Match QGIS Desktop's location without initQgis(), which can create or
+# update a profile even when the caller only wants to inspect the list.
+def as_text(value):
+    return value.decode() if isinstance(value, bytes) else value
+
+qgs = QgsApplication([], False, "", "desktop")
+if qgs.organizationName() != "NextGIS" and sys.argv[1] == "qgis":
+    qgs.setOrganizationName(as_text(QgsApplication.QGIS_ORGANIZATION_NAME))
+    qgs.setApplicationName(as_text(QgsApplication.QGIS_APPLICATION_NAME))
+elif qgs.organizationName() != "NextGIS":
+    qgs.setOrganizationName("NextGIS")
+    qgs.setApplicationName("ngqgis")
+
+location = QStandardPaths.StandardLocation.AppDataLocation
+paths = QStandardPaths.standardLocations(location)
+base = paths[0]
+settings = os.environ.get("QGIS_GLOBAL_SETTINGS_FILE")
+if not settings:
+    settings = next(
+        (os.path.join(path, "qgis_global_settings.ini") for path in paths
+         if os.path.isfile(os.path.join(path, "qgis_global_settings.ini"))),
+        "",
     )
-    manager = QgsUserProfileManager(profiles_root)
-    profiles = []
-    for name in manager.allProfiles():
-        profile = manager.profileForName(name)
-        profile_dir = profile.folder()
-        profiles.append({
-            "name": name,
-            "directory": profile_dir,
-            "plugins_directory": os.path.join(
-                profile_dir, "python", "plugins"
-            ),
-        })
-    print(json.dumps({"root": profiles_root, "profiles": profiles}))
-finally:
-    qgs.exitQgis()
+if not settings:
+    prefix = os.environ.get("QGIS_PREFIX_PATH")
+    if prefix:
+        QgsApplication.setPrefixPath(prefix, True)
+    settings = os.path.join(
+        QgsApplication.resolvePkgPath(), "resources",
+        "qgis_global_settings.ini",
+    )
+configured = os.environ.get("QGIS_CUSTOM_CONFIG_PATH")
+if configured is None and os.path.isfile(settings):
+    configured = QSettings(settings, QSettings.Format.IniFormat).value(
+        "core/profilesPath", "", type=str
+    )
+if configured:
+    base = os.path.abspath(configured)
+elif qgs.applicationName() in ("ngqgis-edge", "ngqgis-ltr"):
+    channel = "Edge" if qgs.applicationName().endswith("edge") else "LTR"
+    major = str(Qgis.QGIS_VERSION_INT // 10000)
+    base = os.path.join(os.path.dirname(base), "QGIS", major, channel)
+
+profiles_root = QgsUserProfileManager.resolveProfilesFolder(base)
+manager = QgsUserProfileManager(profiles_root)
+profiles = []
+for name in manager.allProfiles():
+    profile_dir = os.path.join(profiles_root, name)
+    profiles.append({
+        "name": name,
+        "directory": profile_dir,
+        "plugins_directory": os.path.join(profile_dir, "python", "plugins"),
+    })
+print(json.dumps({"root": profiles_root, "profiles": profiles}))
 """
+
+_FLATPAK_PROFILE_SCRIPT = _PROFILE_SCRIPT.replace(
+    'os.environ.get("QGIS_PREFIX_PATH")', '"/app"'
+)
 
 
 class QgisProfileProbe:
@@ -90,15 +128,26 @@ class QgisProfileProbe:
         self._run = run or subprocess.run
 
     def probe(self, environment: QgisEnvironment) -> QgisProfiles:
-        command = environment.python_command.invocation("-c", _PROFILE_SCRIPT)
-        # OSGeo4W/standalone Python needs QGIS_PREFIX_PATH to find QGIS
-        # libs when started directly (without python-qgis.bat). Flatpak
-        # and Unix resolve them on their own, and setdefault keeps any
-        # value already present in the caller's environment.
-        env = os.environ.copy()
-        if platform.system() not in ("Windows", "Darwin"):
-            env.setdefault("QT_QPA_PLATFORM", "offscreen")
-        env.setdefault("QGIS_PREFIX_PATH", str(environment.prefix))
+        """Discover the user root without initializing a QGIS profile."""
+        family = (
+            "nextgis"
+            if environment.environment_type
+            in (
+                QgisEnvironmentType.NEXTGIS,
+                QgisEnvironmentType.NEXTGIS_FLATPAK,
+            )
+            else "qgis"
+        )
+        script = (
+            _FLATPAK_PROFILE_SCRIPT
+            if environment.environment_type
+            in (
+                QgisEnvironmentType.FLATPAK,
+                QgisEnvironmentType.NEXTGIS_FLATPAK,
+            )
+            else _PROFILE_SCRIPT
+        )
+        command = environment.python_command.invocation("-c", script, family)
         try:
             result = self._run(
                 command,
@@ -107,7 +156,11 @@ class QgisProfileProbe:
                 stdin=subprocess.DEVNULL,
                 text=True,
                 timeout=30,
-                env=env,
+                env=runtime_environment(
+                    environment.command.executable,
+                    environment.python_command.executable,
+                    prefix=environment.prefix,
+                ),
             )
         except (OSError, subprocess.SubprocessError) as error:
             raise QgisProfileError(
@@ -145,16 +198,24 @@ class QgisProfileProbe:
         raw_root = value.get("root")
         if not isinstance(raw_profiles, list) or not isinstance(raw_root, str):
             return None
+        root = Path(raw_root)
+        if (
+            not root.is_absolute()
+            or root.name != "profiles"
+            or ".." in root.parts
+        ):
+            return None
         profiles = tuple(
-            profile
+            QgisProfileProbe._profile_from_item(item, root)
             for item in raw_profiles
-            if (profile := QgisProfileProbe._profile_from_item(item))
-            is not None
         )
-        return QgisProfiles(root=Path(raw_root), profiles=profiles)
+        valid = tuple(profile for profile in profiles if profile is not None)
+        if len({profile.name for profile in valid}) != len(profiles):
+            return None
+        return QgisProfiles(root=root, profiles=valid)
 
     @staticmethod
-    def _profile_from_item(item: object) -> QgisProfile | None:
+    def _profile_from_item(item: object, root: Path) -> QgisProfile | None:
         if not isinstance(item, dict):
             return None
         name = item.get("name")
@@ -162,8 +223,18 @@ class QgisProfileProbe:
         plugins = item.get("plugins_directory")
         if not all(isinstance(x, str) for x in (name, directory, plugins)):
             return None
+        if (
+            not name
+            or Path(name).name != name
+            or name in (".", "..")
+            or any(character in name for character in ("\\", "/", "\x00", ":"))
+            or Path(directory) != root / name
+            or Path(plugins) != root / name / "python" / "plugins"
+        ):
+            return None
         return QgisProfile(
             name=str(name),
             directory=Path(str(directory)),
             plugins_directory=Path(str(plugins)),
+            profiles_root=root,
         )

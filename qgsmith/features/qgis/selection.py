@@ -1,5 +1,6 @@
 """Select a discovered QGIS runtime without terminal I/O."""
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -9,6 +10,10 @@ from .models import QgisCommand, QgisEnvironment
 
 class QgisSelectionError(RuntimeError):
     """No unambiguous QGIS environment could be selected."""
+
+
+class QgisSelectorInputError(QgisSelectionError):
+    """An explicit selector is invalid or cannot identify one installation."""
 
 
 def same_command(first: QgisCommand, second: QgisCommand) -> bool:
@@ -30,6 +35,7 @@ class QgisEnvironmentSelector:
         selection: str | None = None,
         *,
         preferred: QgisCommand | None = None,
+        selector_hint: str = "--qgis",
         choose: Callable[[tuple[QgisEnvironment, ...]], QgisEnvironment | None]
         | None = None,
     ) -> QgisEnvironment:
@@ -41,17 +47,18 @@ class QgisEnvironmentSelector:
                 env
                 for env in environments
                 if env.command.executable.resolve() == path
-                or env.version == selection
+                or selection in env.command.arguments[-1:]
+                or _matches_version(env.version, selection)
                 or environment_distribution(env) == selection
             )
             if not matches:
-                raise QgisSelectionError(
+                raise QgisSelectorInputError(
                     f"No QGIS runtime matches '{selection}'"
                 )
             if len(matches) > 1:
-                raise QgisSelectionError(
-                    f"Ambiguous QGIS selection '{selection}'; pass --qgis "
-                    "with a unique executable path or distribution"
+                raise QgisSelectorInputError(
+                    f"Ambiguous QGIS selection '{selection}'; specify "
+                    "a unique executable path, version or distribution"
                 )
             return matches[0]
         if not environments:
@@ -69,8 +76,8 @@ class QgisEnvironmentSelector:
         if len(environments) == 1:
             return environments[0]
         if choose is None:
-            raise QgisSelectionError(
-                "Multiple QGIS runtimes found; pass --qgis "
+            raise QgisSelectorInputError(
+                f"Multiple QGIS runtimes found; specify {selector_hint} "
                 "with a unique selector"
             )
         selected = choose(environments)
@@ -81,3 +88,15 @@ class QgisEnvironmentSelector:
                 "Choose one of the listed QGIS environments"
             )
         return selected
+
+
+def _matches_version(version: str, selection: str) -> bool:
+    if version == selection:
+        return True
+    requested = re.fullmatch(r"\d+(?:\.\d+){1,2}", selection)
+    actual = re.match(r"\d+(?:\.\d+){1,2}", version)
+    return bool(
+        requested
+        and actual
+        and (actual[0] == selection or actual[0].startswith(f"{selection}."))
+    )

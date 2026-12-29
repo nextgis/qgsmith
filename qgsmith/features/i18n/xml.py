@@ -83,12 +83,17 @@ def parse(data: bytes) -> ET.Element:
     parser.ExternalEntityRefHandler = reject
     try:
         parser.Parse(data, True)
+        builder = ET.TreeBuilder(insert_comments=True, insert_pis=True)
+        return ET.fromstring(data, parser=ET.XMLParser(target=builder))
     except expat.ExpatError as error:
         failure = ET.ParseError(str(error))
         failure.position = (error.lineno, error.offset)
         raise failure from error
-    builder = ET.TreeBuilder(insert_comments=True, insert_pis=True)
-    return ET.fromstring(data, parser=ET.XMLParser(target=builder))
+    except LookupError as error:
+        # XML parsers raise a plain LookupError for unknown encodings.
+        if type(error) is not LookupError:
+            raise
+        raise ET.ParseError(str(error)) from error
 
 
 def designer_text(item: ET.Element) -> Iterator[str]:

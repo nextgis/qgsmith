@@ -31,7 +31,10 @@ _OPTION_GROUPS = (
         "Selection",
         {
             "qgis",
+            "pid",
             "profile",
+            "isolated",
+            "user",
             "domain",
             "language",
             "target",
@@ -71,7 +74,7 @@ class CommandHelp:
     def root_sections(self, ctx, formatter):
         for heading, names in (
             ("Development", ("project", "plugin", "package", "tools")),
-            ("QGIS", ("qgis",)),
+            ("QGIS", ("qgis", "profile")),
             ("Components", ("forms", "resources", "i18n")),
         ):
             rows = (
@@ -170,15 +173,18 @@ class HelpGroup(CommandHelp, TyperGroup):
 
 
 class HelpCommand(CommandHelp, TyperCommand):
+    passthrough = False
+
     def format_usage(self, ctx, formatter):
         parts = [
             _argument_label(param)
             for param in self.get_params(ctx)
             if isinstance(param, TyperArgument)
         ]
-        formatter.write_usage(
-            ctx.command_path, " ".join([*parts, "[OPTIONS]"])
-        )
+        parts.append("[OPTIONS]")
+        if self.passthrough:
+            parts.append("[-- ARGS...]")
+        formatter.write_usage(ctx.command_path, " ".join(parts))
 
     def make_context(self, info_name, args, parent=None, **extra):
         try:
@@ -283,6 +289,19 @@ class HelpCommand(CommandHelp, TyperCommand):
         except Exception as error:
             unexpected(error, output)
             raise typer.Exit(1) from None
+
+
+class PassthroughCommand(HelpCommand):
+    """Reserve tokens after the first -- for the child process."""
+
+    passthrough = True
+
+    def parse_args(self, ctx, args):
+        split = args.index("--") if "--" in args else len(args)
+        passthrough = args[split + 1 :]
+        super().parse_args(ctx, args[:split])
+        ctx.args = passthrough
+        return passthrough
 
 
 def _argument_label(param: TyperArgument) -> str:

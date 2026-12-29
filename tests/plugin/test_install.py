@@ -105,14 +105,15 @@ def test_install_into_profile_uses_python_plugins_subdirectory(
     tmp_path: Path,
 ) -> None:
     project = _project(tmp_path / "src")
-    profile_dir = tmp_path / "profile"
+    profiles_root = tmp_path / "QGIS4"
+    profile_dir = profiles_root / "profiles" / "default"
     plugins_dir = profile_dir / "python" / "plugins"
     plugins_dir.mkdir(parents=True)
     target = QgisTarget(
         distribution="vanilla",
         command=_environment().command,
         profile="default",
-        profiles_root=profile_dir.parent,
+        profiles_root=profiles_root,
         profile_dir=profile_dir,
         plugins_dir=plugins_dir,
     )

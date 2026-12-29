@@ -4,18 +4,22 @@ from typing import Annotated
 
 import typer
 
+from qgsmith.cli.commands._qgis_context import LaunchContext
 from qgsmith.cli.runtime import (
     Color,
     ColorOption,
     Json,
     LogFile,
     LogLevel,
+    OperationError,
+    Output,
     Quiet,
     Verbose,
     invocation,
 )
 from qgsmith.cli.tables import Column
 from qgsmith.features.build.staging import ComponentBuild, stage_forms
+from qgsmith.features.forms.preview import FormPreviewError, PreviewRuntime
 
 Inputs = Annotated[
     list[Path] | None,
@@ -82,6 +86,61 @@ def check_forms(
 ) -> None:
     """Validate Designer forms and test compilation without publishing."""
     check_components(ctx, "forms", files)
+
+
+def preview_form(
+    ctx: typer.Context,
+    file: Annotated[
+        Path, typer.Argument(metavar="FILE", help="Qt Designer .ui file.")
+    ],
+    qgis: Annotated[
+        str | None,
+        typer.Option(
+            "--qgis", metavar="SELECTOR", help="Select a QGIS runtime."
+        ),
+    ] = None,
+    no_input: Annotated[
+        bool, typer.Option("--no-input", help="Do not prompt to select QGIS.")
+    ] = False,
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
+) -> None:
+    """Open a trusted Designer form in QGIS Python until its window closes.
+
+    Uses temporary QGIS settings. Custom widgets can load Python code.
+    """
+    call = invocation(ctx)
+    form = Path(abspath(call.cwd / file))
+    if form.suffix.lower() != ".ui" or not form.is_file():
+        raise typer.BadParameter(
+            f"Choose an existing Qt Designer .ui file: {form}",
+            param_hint="FILE",
+        )
+
+    output: Output = ctx.obj
+    runtime = _preview_runtime(ctx, qgis, no_input)
+    output.detail(f"Using QGIS {runtime.version} at {runtime.executable}")
+    try:
+        stage = f"Previewing {form} (close the window to finish)"
+        with output.progress(stage):
+            runtime.show(form)
+    except FormPreviewError as error:
+        raise OperationError(str(error)) from error
+    output.success({"file": str(form)}, "Preview closed:", str(form))
+
+
+def _preview_runtime(
+    ctx: typer.Context, selector: str | None, no_input: bool
+) -> PreviewRuntime:
+    """Resolve the QGIS Python runtime before launching the form itself."""
+    selected = LaunchContext(ctx).environment(
+        selector, no_input=no_input, service=PreviewRuntime.discovery()
+    )
+    return PreviewRuntime(selected)
 
 
 def check_components(

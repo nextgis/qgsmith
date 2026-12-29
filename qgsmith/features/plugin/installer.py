@@ -12,18 +12,16 @@ from tempfile import TemporaryDirectory
 
 from qgsmith.features.build.builder import BuildResult
 from qgsmith.features.build.output import BuildDirectory
-from qgsmith.features.project.configuration import (
-    ConfigurationCache,
-    ConfigurationError,
-)
+from qgsmith.features.project.configuration import ConfigurationCache
 from qgsmith.features.project.context import ProjectContext
 from qgsmith.features.project.editable_targets import EditableTargets
-from qgsmith.features.qgis.distribution import environment_distribution
-from qgsmith.features.qgis.selection import (
-    QgisEnvironmentSelector,
-    same_command,
+
+from .target import (
+    PluginProfileError,
+    check_profile_path,
+    configured_plugin_profile,
+    configured_target,
 )
-from qgsmith.features.qgis.service import QgisDiscoveryService
 
 _INSTALL_RECEIPT = ".qgsmith-install.json"
 
@@ -76,11 +74,15 @@ class PluginInstaller:
         options: InstallOptions,
         *,
         confirm: Callable[[Path], bool] | None = None,
+        before_remove: Callable[[], None] | None = None,
     ) -> Path:
         """Remove a matching qgsmith installation after caller approval.
 
         Refuse untracked or modified entries, apart from Python bytecode
         caches. Editable links are checked by target, not by source bytes.
+
+        :param before_remove: Optional prerequisite, called after approval
+            and validation. If it raises, the installation is retained.
         """
         directory = self._plugins_directory(options)
         plugin_path = self._plugin_path(directory)
@@ -106,12 +108,22 @@ class PluginInstaller:
             raise InstallError("Installation changed during confirmation")
         if self._verify_installation(plugin_path) != ownership:
             raise InstallError("Installation changed during confirmation")
+        if before_remove is not None:
+            before_remove()
+            self._plugin_path(directory)
+            if (
+                not plugin_path.exists()
+                or not samestat(original, plugin_path.stat())
+                or self._verify_installation(plugin_path) != ownership
+            ):
+                raise InstallError("Installation changed before removal")
         self._remove(plugin_path)
         return plugin_path
 
     def _plugin_path(self, directory: Path) -> Path:
         try:
             name = self._project.package_name
+            check_profile_path(directory.absolute())
         except ValueError as error:
             raise InstallError(str(error)) from error
         destination = directory / name
@@ -126,27 +138,12 @@ class PluginInstaller:
         if options.output is not None:
             return options.output
         try:
-            configuration = self._configuration.read()
-            if options.qgis is None:
-                return configuration.active_target.plugins_dir
-        except ConfigurationError as error:
+            target = configured_target(self._configuration, options.qgis)
+            return configured_plugin_profile(
+                self._project, target
+            ).plugins_directory
+        except PluginProfileError as error:
             raise InstallError(str(error)) from error
-        report = (
-            QgisDiscoveryService.for_current_platform().discover_with_report()
-        )
-        environment = QgisEnvironmentSelector(report.environments).select(
-            options.qgis
-        )
-        distribution = environment_distribution(environment)
-        target = configuration.targets.get(distribution)
-        if target is None or not same_command(
-            target.command, environment.command
-        ):
-            raise InstallError(
-                "No configured profile for the selected QGIS runtime. "
-                "Run `qgsmith project setup --qgis …` first."
-            )
-        return target.plugins_dir
 
     def _check_destination(self, plugin_path: Path) -> None:
         target = plugin_path.resolve()

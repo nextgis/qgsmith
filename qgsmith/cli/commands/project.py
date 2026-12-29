@@ -6,6 +6,7 @@ from typing import Annotated
 
 import typer
 
+from qgsmith.cli.commands.profile import Isolated, User, profile_kind
 from qgsmith.cli.runtime import (
     EXPECTED,
     Color,
@@ -23,7 +24,12 @@ from qgsmith.cli.runtime import (
 )
 from qgsmith.cli.selection import choose, choose_environment
 from qgsmith.features.build.output import BuildDirectory
-from qgsmith.features.profile.probe import QgisProfile, QgisProfiles
+from qgsmith.features.profile.probe import (
+    ProfileKind,
+    QgisProfile,
+    QgisProfiles,
+)
+from qgsmith.features.profile.resolver import ProfileCatalog, ProfileNameError
 from qgsmith.features.project.clean import CleanEntry, ProjectCleaner
 from qgsmith.features.project.configuration import (
     Configuration,
@@ -108,6 +114,8 @@ def create_project(
     profile: str | None = typer.Option(
         None, "--profile", "-p", help="Existing profile for --setup."
     ),
+    user: User = False,
+    isolated: Isolated = False,
     setup: bool = typer.Option(
         False,
         "--setup/--no-setup",
@@ -127,8 +135,12 @@ def create_project(
     command = invocation(ctx)
     output = ctx.obj
     interactive = output.can_prompt(no_input)
-    if not setup and (qgis or profile):
-        raise typer.BadParameter("Use --setup with --qgis or --profile")
+    kind = profile_kind(user, isolated)
+    if not setup and (qgis or profile or kind):
+        raise typer.BadParameter(
+            "Use --setup with --qgis, --profile, --user or --isolated"
+        )
+    _validate_setup_profile(profile)
     if name is None and not interactive:
         raise typer.BadParameter("Specify NAME when input is unavailable")
     if name is None:
@@ -190,6 +202,7 @@ def create_project(
                 False,
                 no_input,
                 output,
+                kind=kind,
             )
         except PartialFailure as error:
             raise PartialFailure(
@@ -198,7 +211,9 @@ def create_project(
                 text=f"{text}\n{error.text}",
             ) from error
         except _CREATE_SETUP_FAILURES as error:
-            retry = _setup_command(root, selector, profile, no_input=no_input)
+            retry = _setup_command(
+                root, selector, profile, no_input=no_input, kind=kind
+            )
             reason = message(error) or "Setup cancelled"
             raise PartialFailure(
                 f"Setup failed: {reason}. Continue with: {retry}",
@@ -277,6 +292,8 @@ def initialize_project(
     profile: str | None = typer.Option(
         None, "--profile", "-p", help="Select an existing profile name."
     ),
+    user: User = False,
+    isolated: Isolated = False,
     no_vscode: bool = typer.Option(
         False, "--no-vscode", help="Skip writing VS Code settings."
     ),
@@ -293,6 +310,8 @@ def initialize_project(
     log_level: LogLevel = None,
 ) -> None:
     """Prepare QGIS and VS Code settings without modifying a venv."""
+    kind = profile_kind(user, isolated)
+    _validate_setup_profile(profile)
     command = invocation(ctx)
     project = command.project()
     configuration = _setup(
@@ -302,6 +321,7 @@ def initialize_project(
         no_vscode,
         no_input,
         ctx.obj,
+        kind=kind,
     )
 
     ctx.obj.result(
@@ -527,7 +547,11 @@ def _info_data(info: ProjectInfo) -> dict[str, object]:
         }
         if target
         else None,
-        "profile": {"name": target.profile, "path": str(target.profile_dir)}
+        "profile": {
+            "name": target.profile,
+            "type": target.selected_profile.kind.value,
+            "path": str(target.profile_dir),
+        }
         if target
         else None,
         # There is no DevTools integration to verify the current session.
@@ -551,7 +575,10 @@ def _info_text(info: ProjectInfo) -> str:
         else selection
     )
     profile = (
-        f"{target.profile} ({target.profile_dir})" if target else selection
+        f"{target.profile} ({target.selected_profile.kind.value}, "
+        f"{target.profile_dir})"
+        if target
+        else selection
     )
     bounds = " to ".join(info.qgis_bounds) if info.qgis_bounds else "Unknown"
     plugins = ", ".join(info.requires_plugins) or "None"
@@ -602,13 +629,17 @@ def _setup(
     no_vscode: bool,
     no_input: bool,
     output: Output,
+    *,
+    kind: ProfileKind | None = None,
 ) -> Configuration:
     interactive = output.can_prompt(no_input)
 
     def show_target(target: QgisTarget) -> None:
         if not output.quiet and not output.json:
             typer.echo(
-                f"Use QGIS profile {target.profile} at {target.profile_dir}. "
+                f"Use QGIS profile {target.profile} "
+                f"({target.selected_profile.kind.value}) "
+                f"at {target.profile_dir}. "
                 "This writes project settings only.",
                 err=True,
             )
@@ -618,6 +649,7 @@ def _setup(
             InitOptions(
                 qgis=qgis,
                 profile=profile,
+                profile_kind=kind,
                 no_vscode=no_vscode,
                 confirm_target=show_target,
                 select_environment=partial(
@@ -633,7 +665,9 @@ def _setup(
             stage=output.progress,
         )
     except EditorSetupError as error:
-        retry = _setup_command(project.root, qgis, profile, no_input=no_input)
+        retry = _setup_command(
+            project.root, qgis, profile, no_input=no_input, kind=kind
+        )
         raise PartialFailure(
             f"VS Code setup failed: {message(error)}. Continue with: {retry}",
             data=_setup_data(project, error.configuration),
@@ -641,10 +675,26 @@ def _setup(
         ) from error
 
 
+def _validate_setup_profile(profile: str | None) -> None:
+    if profile is not None:
+        try:
+            ProfileCatalog.validate_name(profile)
+        except ProfileNameError as error:
+            raise typer.BadParameter(
+                str(error), param_hint="--profile"
+            ) from None
+
+
 def _setup_data(project: ProjectContext, configuration: Configuration) -> dict:
+    target = configuration.active_target
     return {
         "configuration": str(ConfigurationCache(project.root).path),
         "target": configuration.active,
+        "profile": {
+            "name": target.profile,
+            "type": target.selected_profile.kind.value,
+            "path": str(target.profile_dir),
+        },
     }
 
 
@@ -657,13 +707,20 @@ def _setup_text(project: ProjectContext, configuration: Configuration) -> str:
 
 
 def _setup_command(
-    root: Path, qgis: str | None, profile: str | None, *, no_input: bool
+    root: Path,
+    qgis: str | None,
+    profile: str | None,
+    *,
+    no_input: bool,
+    kind: ProfileKind | None = None,
 ) -> str:
     args = ["qgsmith", "--project", str(root), "project", "setup"]
     if qgis:
         args.extend(("--qgis", qgis))
     if profile:
         args.extend(("--profile", profile))
+    if kind is not None:
+        args.append(f"--{kind.value}")
     if no_input:
         args.append("--no-input")
     return shlex.join(args)
@@ -685,7 +742,10 @@ def _choose_profile(
     index = choose(
         output,
         f"Select a QGIS profile for {project}",
-        [f"{item.name}  {item.directory}" for item in profiles.profiles],
+        [
+            f"{item.name}  {item.kind.value}  {item.directory}"
+            for item in profiles.profiles
+        ],
         default=default,
     )
     return profiles.profiles[index]

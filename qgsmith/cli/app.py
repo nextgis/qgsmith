@@ -12,14 +12,18 @@ from qgsmith.cli.commands import (
     i18n,
     package,
     plugin,
+    profile,
     project,
     project_check,
+    project_watch,
     qgis,
+    qgis_processes,
     resources,
     tools,
 )
-from qgsmith.cli.help import HelpCommand, HelpGroup
+from qgsmith.cli.help import HelpCommand, HelpGroup, PassthroughCommand
 from qgsmith.cli.runtime import Invocation
+from qgsmith.features.plugin.session import SessionAction
 
 app = typer.Typer(
     name="qgsmith",
@@ -77,7 +81,11 @@ def _group_help(ctx: typer.Context) -> None:
 
 
 def _group(
-    name: str, summary: str, actions: tuple[tuple[str, Callable, str], ...]
+    name: str,
+    summary: str,
+    actions: tuple[tuple[str, Callable, str], ...],
+    *,
+    passthrough: tuple[str, ...] = (),
 ) -> None:
     group = typer.Typer(
         cls=HelpGroup,
@@ -89,7 +97,9 @@ def _group(
     )
     for action, callback, example in actions:
         group.command(
-            action, cls=HelpCommand, epilog=f"qgsmith {name} {example}"
+            action,
+            cls=(PassthroughCommand if action in passthrough else HelpCommand),
+            epilog=f"qgsmith {name} {example}",
         )(callback)
     app.add_typer(group, name=name)
 
@@ -109,6 +119,7 @@ _group(
         ("info", project.info_project, "info --json"),
         ("check", project_check.check_project, "check --strict --json"),
         ("build", project.build_project, "build --json"),
+        ("watch", project_watch.watch_project, "watch --no-reload"),
         ("clean", project.clean_project, "clean --all --dry-run"),
     ),
 )
@@ -118,6 +129,16 @@ _group(
     (
         ("install", plugin.install_plugin, "install -e -o sandbox"),
         ("uninstall", plugin.uninstall_plugin, "uninstall -o sandbox"),
+        ("enable", plugin.autoload_command(True), "enable --profile default"),
+        ("disable", plugin.autoload_command(False), "disable"),
+        (
+            "load",
+            plugin.session_command(SessionAction.LOAD),
+            "load --pid 1234",
+        ),
+        ("unload", plugin.session_command(SessionAction.UNLOAD), "unload"),
+        ("reload", plugin.session_command(SessionAction.RELOAD), "reload"),
+        ("info", plugin.plugin_info, "info --json"),
     ),
 )
 _group(
@@ -141,8 +162,30 @@ _group(
 )
 _group(
     "qgis",
-    "Discover QGIS installations.",
-    (("list", qgis.list_qgis, "list --json"),),
+    "Manage QGIS installations and running instances.",
+    (
+        ("list", qgis.list_qgis, "list --json"),
+        ("info", qgis.info_qgis, "info --json"),
+        ("use", qgis.use_qgis, "use /usr/bin/qgis"),
+        ("run", qgis.run_qgis, "run map.qgz --no-splash -- --noversioncheck"),
+        ("ps", qgis_processes.ps, "ps --json"),
+        ("stop", qgis_processes.stop, "stop --pid 1234"),
+        ("restart", qgis_processes.restart, "restart --pid 1234"),
+        ("python", qgis.python_qgis, "python -- -m pytest -v"),
+        ("shell", qgis.shell_qgis, "shell --qgis /usr/bin/qgis"),
+    ),
+    passthrough=("run", "python"),
+)
+_group(
+    "profile",
+    "Manage user and isolated profiles.",
+    (
+        ("list", profile.list_profiles, "list --json"),
+        ("create", profile.create_profile, "create development --isolated"),
+        ("info", profile.info_profile, "info development --isolated"),
+        ("use", profile.use_profile, "use development --isolated"),
+        ("remove", profile.remove_profile, "remove development --isolated"),
+    ),
 )
 _group(
     "forms",
@@ -151,6 +194,7 @@ _group(
         ("list", forms.list_forms, "list --json"),
         ("check", forms.check_forms, "check"),
         ("compile", forms.compile_forms, "compile"),
+        ("preview", forms.preview_form, "preview forms/settings.ui"),
     ),
 )
 _group(

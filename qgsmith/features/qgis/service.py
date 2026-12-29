@@ -12,8 +12,13 @@ from qgsmith.features.qgis.models import (
     QgisCandidate,
     QgisCommand,
     QgisEnvironment,
+    QgisEnvironmentType,
 )
 from qgsmith.features.qgis.probe import QgisProbe, QgisProbeError
+from qgsmith.features.qgis.selection import (
+    QgisSelectorInputError,
+    same_command,
+)
 
 
 @dataclass(frozen=True)
@@ -69,7 +74,10 @@ class QgisDiscoveryService:
             QgisDiscoveryProviderFactory().for_current_platform(), QgisProbe()
         )
 
-    def discover_with_report(self) -> DiscoveryReport:
+    def discover_with_report(
+        self, *, distinct_launchers: bool = False
+    ) -> DiscoveryReport:
+        """Probe installations; optionally keep every distinct launcher."""
         candidates = self._candidates()
         process_commands = tuple(
             candidate.command
@@ -88,6 +96,7 @@ class QgisDiscoveryService:
                 candidate,
                 process_commands,
                 failures,
+                distinct_launchers=distinct_launchers,
             )
         return DiscoveryReport(
             candidates=tuple(candidates),
@@ -104,6 +113,52 @@ class QgisDiscoveryService:
             candidate
             for candidate in self._candidates()
             if not candidate.is_process
+        )
+
+    def probe_command(self, command: QgisCommand) -> QgisEnvironment:
+        """Probe a discovered or explicitly supplied installation launcher."""
+        candidates = self._candidates()
+        match = next(
+            (
+                item
+                for item in candidates
+                if same_command(item.command, command)
+            ),
+            None,
+        )
+        if match is None and not command.arguments:
+            path = command.executable.resolve()
+            matching_launchers = [
+                candidate
+                for candidate in candidates
+                if candidate.command.executable.resolve() == path
+            ]
+            if len(matching_launchers) > 1:
+                raise QgisSelectorInputError(
+                    f"Multiple QGIS installations use {command.executable}; "
+                    "select a unique version or distribution"
+                )
+            if matching_launchers:
+                match = matching_launchers[0]
+        if match is None:
+            if not command.executable.is_file():
+                raise QgisProbeError(
+                    f"QGIS executable not found: {command.executable}"
+                )
+            name = command.executable.stem.lower()
+            kind = (
+                QgisEnvironmentType.NEXTGIS
+                if name.startswith("ngqgis")
+                else QgisEnvironmentType.NATIVE
+            )
+            match = QgisCandidate(command, "Explicit path", kind)
+        environment = self._probe.probe(match)
+        return replace(
+            environment,
+            process_command=self._matching_process_command(
+                environment.command,
+                tuple(item.command for item in candidates if item.is_process),
+            ),
         )
 
     def _candidates(self) -> list[QgisCandidate]:
@@ -135,6 +190,8 @@ class QgisDiscoveryService:
         candidate: QgisCandidate,
         process_commands: tuple[QgisCommand, ...],
         failures: list[str],
+        *,
+        distinct_launchers: bool,
     ) -> None:
         try:
             environment = self._probe.probe(candidate)
@@ -152,7 +209,7 @@ class QgisDiscoveryService:
             environment.version,
             environment.environment_type.value,
         )
-        if key not in seen_environments:
+        if distinct_launchers or key not in seen_environments:
             seen_environments.add(key)
             environments.append(environment)
 
