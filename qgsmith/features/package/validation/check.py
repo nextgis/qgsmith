@@ -6,7 +6,7 @@ import json
 import stat
 import subprocess
 import sys
-from configparser import ConfigParser, Error
+from configparser import Error
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -16,8 +16,9 @@ from zipfile import BadZipFile, ZipFile, ZipInfo
 from qgsmith.features.build.builder import PluginBuilder
 from qgsmith.features.build.versions import plugin_version
 from qgsmith.features.project.context import ProjectContext
+from qgsmith.features.project.metadata_ini import MetadataIni
 
-from ..packager import PERCENT_ESCAPED_METADATA, PluginPackager
+from ..packager import PluginPackager
 from .scanning import ArchiveScanError, scan_secrets, style_report
 
 
@@ -108,8 +109,13 @@ def validate_identity(project: ProjectContext) -> str:
     return version
 
 
-def check(project: ProjectContext, archive: Path | None = None) -> Artifact:
-    """Validate the ZIP and decode notes from marked, escaped metadata."""
+def check(
+    project: ProjectContext,
+    archive: Path | None = None,
+    *,
+    strict: bool = False,
+) -> Artifact:
+    """Validate the ZIP and decode QGIS release notes exactly once."""
     version = validate_identity(project)
     path = (archive or PluginPackager(project).pack()).resolve()
     if path.suffix != ".zip":
@@ -118,14 +124,15 @@ def check(project: ProjectContext, archive: Path | None = None) -> Artifact:
     with TemporaryDirectory() as directory:
         root = Path(directory)
         plugin = root / project.name
-        metadata = ConfigParser(interpolation=None)
+        ini = MetadataIni()
         try:
             with ZipFile(path) as source:
-                escaped_metadata = source.comment == PERCENT_ESCAPED_METADATA
                 _unpack(source, root, project.name)
             if not (plugin / "__init__.py").is_file():
                 raise ValueError("Missing plugin __init__.py")
-            metadata.read_string((plugin / "metadata.txt").read_text("utf-8"))
+            metadata = ini.read((plugin / "metadata.txt").read_text("utf-8"))
+            if strict and ini.warnings:
+                raise ValueError(ini.warnings[0])
         except (BadZipFile, Error) as exc:
             raise ValueError(f"Invalid plugin archive: {exc}") from exc
         for field in (
@@ -143,8 +150,6 @@ def check(project: ProjectContext, archive: Path | None = None) -> Artifact:
         if fields["version"] != version:
             raise ValueError("Plugin version differs from pyproject.toml")
         notes = fields.get("changelog", "")
-        if escaped_metadata:
-            notes = notes.replace("%%", "%")
         PluginBuilder(project).verify_translations(root)
         _bandit(root)
         scan_secrets(root)
@@ -156,5 +161,5 @@ def check(project: ProjectContext, archive: Path | None = None) -> Artifact:
         digest,
         notes,
         fields.getboolean("experimental", False),
-        (f"Flake8: {style}",) if style else (),
+        tuple(ini.warnings) + ((f"Flake8: {style}",) if style else ()),
     )

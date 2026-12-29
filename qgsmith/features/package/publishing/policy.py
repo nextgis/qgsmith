@@ -3,10 +3,11 @@
 """Local requirements for updates on plugins.qgis.org."""
 
 import re
-from configparser import ConfigParser
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from zipfile import ZipFile
+
+from qgsmith.features.project.metadata_ini import MetadataIni
 
 from ..validation.check import Artifact
 
@@ -89,10 +90,9 @@ def inspect_archive(artifact: Artifact) -> Review:
         raise ValueError("QGIS plugin ZIP exceeds 25 MB")
     if not re.fullmatch(r"\d+(?:\.\d+)+", artifact.version, re.ASCII):
         raise ValueError("Use a numeric QGIS release version such as 1.2.3")
-    config = ConfigParser(interpolation=None)
     with ZipFile(artifact.path) as archive:
         warnings = _inspect_files(archive, artifact.package)
-        config.read_string(
+        config = MetadataIni().read(
             archive.read(f"{artifact.package}/metadata.txt").decode()
         )
         fields = config["general"]

@@ -2,13 +2,17 @@
 
 """Create a distributable zip archive for a QGIS plugin."""
 
+import json
 import os
+import shutil
 import stat
+import subprocess
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from qgsmith import __version__
 from qgsmith.features.build.output import BuildDirectory
 from qgsmith.features.build.versions import plugin_version
 from qgsmith.features.project.artifact_receipt import (
@@ -20,7 +24,19 @@ from qgsmith.features.project.paths import filename
 from qgsmith.features.resources.compiler import is_declared_qrc_input
 from qgsmith.infrastructure.filesystem.locking import file_lock
 
-PERCENT_ESCAPED_METADATA = b"qgsmith:metadata-percent-escaped"
+
+def archive_info(comment: bytes) -> dict:
+    """Read optional build information independently of metadata.txt."""
+    try:
+        data = json.loads(comment.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    tool = data.get("qgsmith")
+    if not isinstance(tool, dict) or not isinstance(tool.get("version"), str):
+        return {}
+    return data
 
 
 class PackError(RuntimeError):
@@ -34,6 +50,7 @@ class PackOptions:
     output: Path | None = None
     force: bool = False
     clean: bool = False
+    dirty: bool | None = None
 
 
 class PluginPackager:
@@ -41,6 +58,87 @@ class PluginPackager:
 
     def __init__(self, project: ProjectContext):
         self._project = project
+
+    def has_changes(self) -> bool:
+        """Check staged, unstaged and untracked files before building."""
+        root = self._project.root
+        if not (root / ".git").exists():
+            return False
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        try:
+            status = subprocess.check_output(
+                [
+                    "git",
+                    "--no-optional-locks",
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=normal",
+                ],
+                cwd=root,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+            )
+        except FileNotFoundError:
+            return False
+        except (OSError, subprocess.SubprocessError) as error:
+            raise PackError(
+                "Cannot determine Git working tree status"
+            ) from error
+        return bool(status)
+
+    def _comment(self, options: PackOptions) -> bytes:
+        project = self._project
+        settings = project.settings("package").get("metadata", {})
+        if not isinstance(settings, dict):
+            raise PackError("Expected a package.metadata table")
+        for key in ("enabled", "git-info"):
+            if not isinstance(settings.get(key, True), bool):
+                raise PackError(f"package.metadata.{key} must be a boolean")
+        if not settings.get("enabled", True):
+            return b""
+        data = {
+            "qgsmith": {"version": __version__},
+            "plugin": {
+                "name": project.qgsmith_settings.get(
+                    "display-name", project.name
+                ),
+                "version": plugin_version(project.project_settings["version"]),
+            },
+        }
+        if (
+            settings.get("git-info", True)
+            and (project.root / ".git").exists()
+            and shutil.which("git")
+        ):
+            data["git"] = self._revision(options.dirty)
+        comment = json.dumps(
+            data, ensure_ascii=False, allow_nan=False
+        ).encode()
+        if len(comment) > 65535:
+            raise PackError("ZIP comment exceeds 65535 bytes")
+        return comment
+
+    def _revision(self, dirty: bool | None) -> dict:
+        if dirty is None:
+            dirty = self.has_changes()
+        try:
+            commit = subprocess.check_output(
+                ["git", "rev-parse", "--verify", "HEAD"],
+                cwd=self._project.root,
+                env={
+                    k: v
+                    for k, v in os.environ.items()
+                    if not k.startswith("GIT_")
+                },
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                text=True,
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            return {"dirty": dirty}
+        return {"commit": commit, "dirty": dirty}
 
     def pack(self, options: PackOptions | None = None) -> Path:
         """Write the archive atomically and retain the shared plugin build."""
@@ -61,6 +159,7 @@ class PluginPackager:
         receipt: ArtifactReceipt | None,
     ) -> Path:
         build = BuildDirectory(self._project)
+        comment = self._comment(options)
 
         def verify_inputs(inputs: frozenset[Path]) -> None:
             self._check_inputs(archive, inputs, receipt)
@@ -79,7 +178,9 @@ class PluginPackager:
             before_publish=verify_archive,
         ) as result:
             archive.parent.mkdir(parents=True, exist_ok=True)
-            self._write_archive(archive, build.root, result.paths(), receipt)
+            self._write_archive(
+                archive, build.root, result.paths(), receipt, comment
+            )
         return archive
 
     def archive_target(self, options: PackOptions | None = None) -> Path:
@@ -174,14 +275,13 @@ class PluginPackager:
         root: Path,
         paths: list[Path],
         receipt: ArtifactReceipt | None,
+        comment: bytes,
     ) -> None:
         with NamedTemporaryFile(dir=archive.parent, delete=False) as stream:
             temporary = Path(stream.name)
         try:
             with zipfile.ZipFile(temporary, "w") as output:
-                # The renderer escapes metadata for QGIS. Record that in the
-                # ZIP so readers can distinguish it from literal external text.
-                output.comment = PERCENT_ESCAPED_METADATA
+                output.comment = comment
                 for path in paths:
                     entry = zipfile.ZipInfo(path.as_posix())
                     entry.compress_type = zipfile.ZIP_DEFLATED

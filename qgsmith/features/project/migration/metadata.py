@@ -3,7 +3,7 @@
 """Convert QGIS metadata.txt into qgsmith project settings."""
 
 import re
-from configparser import ConfigParser, Error, InterpolationError
+from configparser import ConfigParser, Error
 from pathlib import Path
 
 from packaging.version import Version
@@ -20,6 +20,7 @@ from qgsmith.features.project.metadata import (
     MetadataError,
     single_line,
 )
+from qgsmith.features.project.metadata_ini import MetadataIni
 from qgsmith.features.project.paths import relative_path
 
 _TEXT_KEYS = {field: key for key, field in TEXT_FIELDS.items()}
@@ -104,24 +105,11 @@ def _option_name(option: str) -> str:
 
 
 def _read_fields(text: str, ci: bool) -> tuple[dict[str, str], list[str]]:
-    parser = ConfigParser(comment_prefixes=() if ci else ("#", ";"))
-    if ci:
-        text = re.sub(r"(?m)^[#;].*$", "", text.removeprefix("\ufeff"))
-    parser.optionxform = _option_name
+    ini = MetadataIni()
     try:
-        parser.read_string(text.removeprefix("\ufeff"), source="metadata.txt")
+        parser = ini.read(text, ci=ci, option_name=_option_name)
     except Error as exc:
         raise ValueError(str(exc)) from exc
-    if not parser.has_section("general"):
-        raise ValueError("Missing [general] in metadata.txt")
-
-    warnings = [
-        f"Skipped metadata section [{section}]"
-        for section in parser.sections()
-        if section != "general"
-    ]
-    if parser.defaults():
-        warnings.append("Flattened inherited metadata from [DEFAULT]")
 
     fields = {}
     lowercase_keys = set()
@@ -130,18 +118,8 @@ def _read_fields(text: str, ci: bool) -> tuple[dict[str, str], list[str]]:
         if key.lower() in lowercase_keys:
             raise ValueError(f"Duplicate metadata field: {key}")
         lowercase_keys.add(key.lower())
-        fields[key] = _read_value(parser, key, warnings)
-    return fields, warnings
-
-
-def _read_value(parser: ConfigParser, key: str, warnings: list[str]) -> str:
-    try:
-        return parser.get("general", key)
-    except InterpolationError:
-        warnings.append(
-            f"Preserved invalid percent interpolation literally in {key}"
-        )
-        return parser.get("general", key, raw=True).replace("%%", "%")
+        fields[key] = parser["general"][key]
+    return fields, ini.warnings
 
 
 def _set_field(

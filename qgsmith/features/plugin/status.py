@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-from configparser import ConfigParser, Error
+from configparser import Error
 from dataclasses import dataclass
 from pathlib import Path
 
 from qgsmith.features.profile.probe import QgisProfile
+from qgsmith.features.project.metadata_ini import MetadataIni
 
 from .autoload import PluginAutoload
 
@@ -47,10 +48,8 @@ def _installation_mode(path: Path, entrypoint: Path) -> str:
 
 
 def _version(metadata: Path) -> str | None:
-    parser = ConfigParser(interpolation=None)
     try:
-        with metadata.open(encoding="utf-8-sig") as stream:
-            parser.read_file(stream)
-    except (Error, UnicodeError, FileNotFoundError):
+        parser = MetadataIni().read(metadata.read_text(encoding="utf-8-sig"))
+    except (Error, ValueError, FileNotFoundError):
         return None
     return parser.get("general", "version", fallback=None)

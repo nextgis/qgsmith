@@ -21,8 +21,10 @@ def project(tmp_path, monkeypatch):
     return _project(tmp_path)
 
 
+@pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("use_existing_zip", [False, True])
-def test_release_notes_from_qgsmith_zip(project, use_existing_zip):
+def test_release_notes_from_qgsmith_zip(project, use_existing_zip, enabled):
+    project.qgsmith_settings["package"] = {"metadata": {"enabled": enabled}}
     notes = "20% faster, literal %%\nSee https://example.org/release%20notes"
     project.qgsmith_settings["changelog"] = notes
     path = None
@@ -66,7 +68,14 @@ def test_release_notes_from_external_zip(project, notes):
             f"changelog={changelog}\n",
         )
 
-    assert check(project, path).notes == notes
+    artifact = check(project, path)
+    assert artifact.notes == notes.replace("%%", "%")
+    if "20% faster" in notes:
+        assert "changelog" in artifact.advisories[0]
+        with pytest.raises(ValueError, match="percent interpolation"):
+            check(project, path, strict=True)
+    else:
+        assert not artifact.advisories
 
 
 @pytest.mark.parametrize(

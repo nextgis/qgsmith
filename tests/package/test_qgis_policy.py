@@ -155,7 +155,7 @@ def test_official_link_failure_reports_only_safe_reason(
     monkeypatch.chdir(project.root)
     monkeypatch.setattr("tempfile.tempdir", str(project.root))
     monkeypatch.setattr(
-        "qgsmith.cli.commands.package.check", lambda *args: artifact
+        "qgsmith.cli.commands.package.check", lambda *args, strict: artifact
     )
     secret = "arbitrary-link-query-secret"
 

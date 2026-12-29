@@ -200,6 +200,15 @@ value=1
         assert any(fragment in warning for warning in warnings), warnings
 
 
+def test_mixed_percent_and_interpolation():
+    text = _METADATA + "changelog=%(name)s: 20% / 30%% / %%%% / %%% / a%20b\n"
+    data, warnings = parse_metadata(text, ".")
+    assert data["tool"]["qgsmith"]["changelog"] == (
+        "Quick Maps: 20% / 30% / %% / %% / a%20b"
+    )
+    assert len([w for w in warnings if "changelog" in w]) == 1
+
+
 def test_resolve_configparser_interpolation():
     text = "[DEFAULT]\nbase = https://example.org\n" + _METADATA
     data, warnings = parse_metadata(text + "homepage=%(base)s/maps\n", ".")

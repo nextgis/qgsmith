@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+import json
 import sys
 from contextlib import nullcontext
 from pathlib import Path
@@ -56,6 +57,9 @@ def check_plugin(
     offline: bool = typer.Option(
         False, "--offline", help="Skip public link and Git source checks."
     ),
+    strict: bool = typer.Option(
+        False, "--strict", help="Reject metadata warnings."
+    ),
     json_output: Json = False,
     quiet: Quiet = False,
     verbose: Verbose = False,
@@ -73,7 +77,7 @@ def check_plugin(
                 path = PluginPackager(project).pack_temporary(
                     Path(directory).resolve()
                 )
-        _check_archive(project, path, target, offline, ctx.obj)
+        _check_archive(project, path, target, offline, ctx.obj, strict)
 
 
 def _check_archive(
@@ -82,9 +86,10 @@ def _check_archive(
     target: list[str] | None,
     offline: bool,
     output: Output,
+    strict: bool,
 ) -> None:
     with output.progress("Checking plugin ZIP"):
-        artifact = check(project, path)
+        artifact = check(project, path, strict=strict)
     for warning in artifact.advisories:
         output.warning(warning)
     targets = plan(project, artifact, target, False) if target else []
@@ -301,6 +306,9 @@ def pack_plugin(
             help="Validate the resulting ZIP, including security checks.",
         ),
     ] = False,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Allow uncommitted changes.")
+    ] = False,
     json_output: Json = False,
     quiet: Quiet = False,
     verbose: Verbose = False,
@@ -312,9 +320,24 @@ def pack_plugin(
     command = invocation(ctx)
     project = command.project()
     result = ctx.obj
+    packager = PluginPackager(project)
+    dirty = packager.has_changes()
+    if dirty:
+        result.warning("Git working tree contains uncommitted changes.")
+        if not yes:
+            if not result.can_prompt(False):
+                raise typer.BadParameter(
+                    "Use --yes to build with uncommitted changes"
+                )
+            typer.confirm("Build the ZIP anyway?", abort=True, err=True)
     with result.progress(f"Building ZIP for {project.package_name}"):
-        archive = PluginPackager(project).pack(
-            PackOptions(output=command.path(output), force=force, clean=clean)
+        archive = packager.pack(
+            PackOptions(
+                output=command.path(output),
+                force=force,
+                clean=clean,
+                dirty=dirty,
+            )
         )
     info = PackageInfo.read(archive)
     if check_archive:
@@ -351,6 +374,8 @@ def info_package(
     if files and tree:
         raise typer.BadParameter("Choose one of --files and --tree")
     info = PackageInfo.read((invocation(ctx).cwd / archive).resolve())
+    for warning in info.warnings:
+        ctx.obj.warning(warning)
     data = _info_data(info)
     lines = [
         f"{data['name']} {data['version']}",
@@ -361,6 +386,10 @@ def info_package(
         f"{data['qgisMaximumVersion'] or 'Unknown'}",
         f"SHA-256: {info.digest}",
     ]
+    if info.build_info:
+        lines.append(
+            "Build: " + json.dumps(info.build_info, ensure_ascii=False)
+        )
     if files or tree:
         data["files"] = list(info.files)
         lines.extend(_file_tree(info.files) if tree else info.files)
@@ -379,6 +408,7 @@ def _info_data(info: PackageInfo) -> dict[str, object]:
         "size": info.size,
         "unpackedSize": info.unpacked_size,
         "sha256": info.digest,
+        "buildInfo": info.build_info,
     }
 
 

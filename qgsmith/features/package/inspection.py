@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-from configparser import ConfigParser, Error
+from configparser import Error
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
+from qgsmith.features.project.metadata_ini import MetadataIni
+
+from .packager import archive_info
 from .validation.check import archive_member_name
 
 
@@ -20,15 +23,18 @@ class PackageInfo:
     size: int
     unpacked_size: int
     digest: str
+    build_info: dict
+    warnings: tuple[str, ...]
 
     @classmethod
     def read(cls, path: Path) -> "PackageInfo":
         """Read an identified plugin archive, rejecting unsafe member names."""
-        metadata = ConfigParser(interpolation=None)
+        ini = MetadataIni()
         digest = sha256()
         with path.open("rb") as stream:
             try:
                 with ZipFile(stream) as archive:
+                    build_info = archive_info(archive.comment)
                     members = archive.infolist()
                     if not members:
                         raise ValueError("Plugin archive is empty")
@@ -55,9 +61,7 @@ class PackageInfo:
                         raise ValueError("ZIP metadata is encrypted")
                     if member.file_size > 1024**2:
                         raise ValueError("ZIP metadata exceeds 1 MiB")
-                    metadata.read_string(
-                        archive.read(name).decode("utf-8-sig")
-                    )
+                    metadata = ini.read(archive.read(name).decode("utf-8-sig"))
             except (BadZipFile, Error, UnicodeError) as error:
                 raise ValueError(
                     "Cannot read plugin ZIP or metadata; check the archive"
@@ -66,8 +70,6 @@ class PackageInfo:
             for block in iter(lambda: stream.read(1024**2), b""):
                 digest.update(block)
             size = stream.tell()
-        if not metadata.has_section("general"):
-            raise ValueError("ZIP metadata has no [general] section")
         return cls(
             path,
             package,
@@ -76,4 +78,6 @@ class PackageInfo:
             size,
             sum(member.file_size for member in members),
             digest.hexdigest(),
+            build_info,
+            tuple(ini.warnings),
         )

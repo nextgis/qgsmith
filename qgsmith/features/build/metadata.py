@@ -20,6 +20,7 @@ from qgsmith.features.project.metadata import (
     single_line,
     translated_fields,
 )
+from qgsmith.features.project.metadata_ini import MetadataIni
 
 from .extra_metadata import ExtraMetadata
 from .versions import (
@@ -198,17 +199,4 @@ class MetadataRenderer:
                     STANDARD_FIELDS.copy(), strict, warn
                 )
             )
-        return self._serialize(lines)
-
-    @staticmethod
-    def _serialize(lines: dict[str, str]) -> str:
-        parts = ["[general]"]
-        for key, value in lines.items():
-            # QGIS reads metadata with ConfigParser interpolation enabled.
-            text = (
-                value.replace("%", "%%")
-                .replace("\r\n", "\n")
-                .replace("\r", "\n")
-            )
-            parts.append(f"{key}=" + text.replace("\n", "\n    "))
-        return "\n".join(parts) + "\n"
+        return MetadataIni.serialize(lines)

@@ -1,16 +1,67 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+import json
+import subprocess
 import zipfile
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from qgsmith import __version__
+from qgsmith.cli.app import app
+from qgsmith.cli.runtime import Output
 from qgsmith.features.package.packager import (
     PackError,
     PackOptions,
     PluginPackager,
 )
 from qgsmith.features.project.context import ProjectContext
+
+
+def test_confirm_uncommitted_changes(tmp_path, monkeypatch):
+    project = _project(tmp_path)
+    monkeypatch.chdir(project.root)
+    subprocess.run(["git", "init", "-q"], check=True)
+    (project.root / ".gitignore").write_text("*.ignored\n")
+    packager = PluginPackager(project)
+    assert packager.has_changes()
+    subprocess.run(["git", "add", "."], check=True)
+    assert packager.has_changes()
+    runner = CliRunner()
+    args = ["package", "build"]
+    result = runner.invoke(app, [*args, "--json", "--force"])
+    assert result.exit_code == 2 and "--yes" in result.stderr
+    monkeypatch.setattr(Output, "can_prompt", lambda *_: True)
+    result = runner.invoke(app, args, input="\n")
+    assert result.exit_code != 0 and "Build the ZIP anyway?" in result.stderr
+    assert not (project.root / "build").exists()
+    assert not (project.root / "dist").exists()
+    result = runner.invoke(app, [*args, "--json", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert "uncommitted" in json.loads(result.stdout)["warnings"][0]
+    assert json.loads(result.stdout)["data"]["buildInfo"]["git"] == {
+        "dirty": True
+    }
+
+
+def test_archive_comment(tmp_path):
+    project = _project(tmp_path)
+    packager = PluginPackager(project)
+    with zipfile.ZipFile(packager.pack()) as archive:
+        comment = json.loads(archive.comment)
+    assert comment == {
+        "qgsmith": {"version": __version__},
+        "plugin": {"name": "my-plugin", "version": "0.1.0"},
+    }
+    subprocess.run(["git", "init", "-q"], cwd=project.root, check=True)
+    project.qgsmith_settings["package"] = {"metadata": {"git-info": False}}
+    assert packager.has_changes()
+    with zipfile.ZipFile(packager.pack()) as archive:
+        assert json.loads(archive.comment) == comment
+    project.qgsmith_settings["package"]["metadata"] = {"enabled": False}
+    with zipfile.ZipFile(packager.pack()) as archive:
+        assert archive.comment == b""
 
 
 def _project(tmp_path: Path) -> ProjectContext:

@@ -254,6 +254,27 @@ their inputs and Qt tools match. Use `--force` to rerun generators, or
 build`, `-o` selects the build directory to clean. For `package build`,
 `-o` selects the ZIP directory; `--clean` still uses the configured build
 directory. A failed clean build reports any files already removed.
+`package build` checks Git status before writing files. Staged, unstaged or
+untracked changes prompt for confirmation. Use `--yes` to accept them in CI
+or with `--json`. Ignored files do not trigger the prompt. `--force` only
+controls regeneration.
+
+The ZIP comment contains JSON with the qgsmith version,
+plugin display name and version. In a Git checkout it also records the HEAD
+commit (when available) and whether the working tree had changes before
+the build. Inspect it with `qgsmith package info ARCHIVE` or `unzip -z`.
+Both settings below default to `true`:
+
+```toml
+[tool.qgsmith.package.metadata]
+enabled = true
+git-info = true
+```
+
+Set `git-info = false` to omit the Git object or `enabled = false` to omit
+the entire ZIP comment. Neither setting affects the confirmation prompt or
+the fields in `[tool.qgsmith.metadata.extra]`.
+
 `package build` replaces an existing ZIP only when its identity and contents
 match a qgsmith receipt. For an explicit output outside the configured
 package directory, the receipt stays in `.qgsmith/archives` in the project.
@@ -272,9 +293,10 @@ the plan unattended, pass `--yes`.
 `package check --target official --offline` applies the configured official
 target's checks without verifying public links or source repositories.
 Write percentages and URLs literally in `changelog`, for example `20%`
-or `release%20notes`. qgsmith marks its ZIPs with a comment so publication
-can undo QGIS percent escaping exactly once. For archives without this
-comment, including older builds, publication uses the stored text as-is.
+or `release%20notes`. In `metadata.txt`, `%%` represents one literal percent
+and `%%%%` represents two. All archives follow this rule, regardless of ZIP
+comments. A stray `%` is preserved with a warning; `package check --strict`
+rejects it. Standard INI references such as `%(name)s` are resolved.
 After a partial publication, qgsmith reports the SHA-256 and path to the
 verified ZIP under `.qgsmith/publication-recovery/`. Check the failed
 destination's state before retrying with that archive.
