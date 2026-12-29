@@ -1,7 +1,10 @@
 """Coordinate fresh candidate discovery and validation."""
 
+import re
+import subprocess
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Protocol
 
 from qgsmith.features.qgis.discovery.providers import (
@@ -105,7 +108,10 @@ class QgisDiscoveryService:
 
     def installations(self) -> tuple[QgisCandidate, ...]:
         """List installation launchers without probing or persisting them."""
-        return tuple(self._desktop_candidates(self._candidates()))
+        return tuple(
+            replace(item, version=_installed_version(item.command))
+            for item in self._desktop_candidates(self._candidates())
+        )
 
     def probe_flatpak(self, selector: str) -> QgisEnvironment:
         """Probe exactly the installed Flatpak ref named by the selector."""
@@ -274,3 +280,44 @@ class QgisDiscoveryService:
             None,
         )
         return replace(environment, process_command=process)
+
+
+def _installed_version(command: QgisCommand) -> str | None:
+    """Read the installed core library version without starting QGIS."""
+    try:
+        selector = command.flatpak_selector
+        if selector:
+            _, ref = selector.split(":", 1)
+            result = subprocess.run(
+                [
+                    command.executable,
+                    "info",
+                    command.arguments[1],
+                    "--show-location",
+                    ref,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=True,
+            )
+            location = Path(result.stdout.strip())
+            if not location.is_absolute():
+                return None
+            prefix = location / "files"
+        else:
+            launcher = command.executable.resolve(strict=True)
+            if launcher.parent.name != "bin":
+                return None
+            prefix = launcher.parent.parent
+        versions = set()
+        for directory in (prefix / "lib", prefix / "lib64"):
+            for library in directory.glob("lib*qgis_core.so.*"):
+                match = re.fullmatch(
+                    r"lib(?:ng)?qgis_core\.so\.(\d+\.\d+\.\d+)", library.name
+                )
+                if match and library.is_file():
+                    versions.add(match[1])
+        return versions.pop() if len(versions) == 1 else None
+    except (OSError, RuntimeError, subprocess.SubprocessError, UnicodeError):
+        return None

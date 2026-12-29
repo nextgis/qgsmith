@@ -67,7 +67,7 @@ def list_qgis(
             "selector": item.command.installation_selector,
             "type": item.environment_type.value,
             "source": item.source,
-            "version": None,
+            "version": item.version,
         }
         for item in installations
     ]
@@ -79,7 +79,7 @@ def list_qgis(
             item["selector"],
             item["type"],
             item["source"],
-            "Unknown",
+            item["version"] or "Unknown",
         )
         for item in data
     ]

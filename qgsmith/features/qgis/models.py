@@ -82,6 +82,7 @@ class QgisCandidate:
     command: QgisCommand
     source: str
     environment_type: QgisEnvironmentType = QgisEnvironmentType.NATIVE
+    version: str | None = None
 
     @property
     def is_process(self) -> bool:

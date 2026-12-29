@@ -1160,6 +1160,66 @@ def test_list_discovers_each_time_without_running_qgis(tmp_path, monkeypatch):
     assert not list(tmp_path.iterdir())
 
 
+def test_list_versions_without_probing(tmp_path, monkeypatch):
+    launcher = tmp_path / "bin/qgis"
+    launcher.parent.mkdir()
+    launcher.touch()
+    native = tmp_path / "lib"
+    native.mkdir()
+    (native / "libqgis_core.so.4.4.0").touch()
+    deployment = tmp_path / "flatpak deployment"
+    library = deployment / "files/lib/libqgis_core.so.3.44.16"
+    library.parent.mkdir(parents=True)
+    library.touch()
+    ref = "com.nextgis.ngqgis.ltr/x86_64/stable"
+    flatpak = tmp_path / "flatpak"
+
+    class Provider:
+        def discover(self):
+            yield QgisCandidate(QgisCommand(launcher), "PATH")
+            yield QgisCandidate(
+                QgisCommand(
+                    flatpak,
+                    (
+                        "run",
+                        "--system",
+                        "--arch=x86_64",
+                        "--branch=stable",
+                        "com.nextgis.ngqgis.ltr",
+                    ),
+                ),
+                "Flatpak",
+            )
+
+    def location(args, **kwargs):
+        from subprocess import CompletedProcess
+
+        assert args == [flatpak, "info", "--system", "--show-location", ref]
+        return CompletedProcess(args, 0, f"{deployment}\n")
+
+    monkeypatch.setattr(
+        "qgsmith.features.qgis.service.QgisDiscoveryProviderFactory.for_current_platform",
+        lambda self: [Provider()],
+    )
+    monkeypatch.setattr(
+        "qgsmith.features.qgis.service.subprocess.run", location
+    )
+    text = runner.invoke(app, ["qgis", "list"])
+    assert "4.4.0" in text.stdout and "3.44.16" in text.stdout
+    result = runner.invoke(app, ["qgis", "list", "--json"])
+    assert {row["version"] for row in json.loads(result.stdout)["data"]} == {
+        "4.4.0",
+        "3.44.16",
+    }
+    (native / "libqgis_core.so.3.40.0").touch()
+    library.unlink()
+    result = runner.invoke(app, ["qgis", "list", "--json"])
+    assert [row["version"] for row in json.loads(result.stdout)["data"]] == [
+        None,
+        None,
+    ]
+
+
 def test_logging_expected_and_unexpected_failures(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TMPDIR", str(tmp_path))
