@@ -68,6 +68,25 @@ def test_log_file_cannot_modify_archive_input(tmp_path, monkeypatch, alias):
     assert archive.read_bytes() == b"not a ZIP; must remain intact"
 
 
+def test_log_cannot_create_missing_form_input(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(
+        app,
+        [
+            "--project",
+            "missing-project",
+            "forms",
+            "preview",
+            "missing.ui",
+            "--log-file",
+            "missing.ui",
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert "overlaps a command input or output" in result.stderr
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize("entry", ["pyproject.toml", "editable", "new-source"])
 def test_log_file_cannot_modify_project_inputs(tmp_path, monkeypatch, entry):
     monkeypatch.chdir(tmp_path)
@@ -1033,6 +1052,34 @@ def test_missing_archive_prints_leaf_help_to_stderr():
     assert "qgsmith package info ARCHIVE" in result.stderr
     assert "Examples:" in result.stderr
     assert not result.stdout
+
+
+@pytest.mark.parametrize(
+    "args, error, usage",
+    [
+        (["protected-marker"], "No such command", "qgsmith [--project PATH]"),
+        (["--protected-marker"], "No such option", "qgsmith [--project PATH]"),
+        (["--project"], "requires an argument", "qgsmith [--project PATH]"),
+        (["qgis", "protected-marker"], "No such command", "qgsmith qgis"),
+        (["qgis", "--protected-marker"], "No such option", "qgsmith qgis"),
+        (
+            ["package", "info", "--log-file"],
+            "requires an argument",
+            "qgsmith package info ARCHIVE",
+        ),
+    ],
+)
+def test_usage_errors_show_context_help_and_are_sanitized(
+    args, error, usage, monkeypatch
+):
+    monkeypatch.setenv("QGSMITH_TEST_CREDENTIAL", "protected-marker")
+    result = runner.invoke(app, args)
+    assert result.exit_code == 2, result.output
+    assert not result.stdout
+    first_line = result.stderr.splitlines()[0]
+    assert first_line.startswith("error: ") and error in first_line
+    assert "protected-marker" not in result.stderr
+    assert f"Usage: {usage}" in result.stderr
 
 
 def test_explicit_project_and_caller_relative_paths(tmp_path, monkeypatch):

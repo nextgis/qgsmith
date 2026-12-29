@@ -22,6 +22,7 @@ from qgsmith.features.resources.compiler import (
 _HEADER = b"# qgsmith diagnostic log\n"
 _PATH_OPTIONS = (
     "archive",
+    "file",
     "source",
     "files",
     "sources",

@@ -351,6 +351,7 @@ def test_class_factory_creates_plugin(monkeypatch):
     try:
         plugin = module.classFactory(iface)
         assert plugin._iface is iface
+        assert not hasattr(plugin, "iface")
     finally:
         for name in tuple(sys.modules):
             if name.startswith(package_name + "."):

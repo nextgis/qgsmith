@@ -872,7 +872,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "repka-sdk", marker = "extra == 'repka'", specifier = ">=1.1,<2" },
     { name = "tomlkit", specifier = ">=0.13" },
-    { name = "typer", specifier = ">=0.12" },
+    { name = "typer", specifier = ">=0.26" },
 ]
 provides-extras = ["check", "repka"]
 

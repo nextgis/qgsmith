@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+import sys
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
 import pytest
@@ -79,27 +81,38 @@ def test_rejects_invalid_package_name(tmp_path: Path) -> None:
         )
 
 
-def test_package_init_defines_class_factory(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("layout", "package_path"),
+    [("flat", "my_plugin"), ("src", "src/my_plugin"), ("root", ".")],
+)
+def test_generated_plugin_keeps_iface_private(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    layout: str,
+    package_path: str,
+) -> None:
     root = tmp_path / "my-plugin"
-    ProjectInitializer().initialize(root, CreateOptions(name="my-plugin"))
-
-    init_source = (root / "src" / "my_plugin" / "__init__.py").read_text(
-        encoding="utf-8"
+    ProjectInitializer().initialize(
+        root, CreateOptions(name="my-plugin", layout=layout)
     )
-    assert "def classFactory(iface)" in init_source
-    assert "from .plugin import Plugin" in init_source
-
-
-def test_plugin_module_defines_init_gui_and_unload(tmp_path: Path) -> None:
-    root = tmp_path / "my-plugin"
-    ProjectInitializer().initialize(root, CreateOptions(name="my-plugin"))
-
-    plugin_source = (root / "src" / "my_plugin" / "plugin.py").read_text(
-        encoding="utf-8"
+    package_name = "_qgsmith_test_plugin"
+    spec = spec_from_file_location(
+        package_name, root / package_path / "__init__.py"
     )
-    assert "class Plugin:" in plugin_source
-    assert "def initGui" in plugin_source
-    assert "def unload" in plugin_source
+    assert spec is not None and spec.loader is not None
+    package = module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, package_name, package)
+    spec.loader.exec_module(package)
+
+    iface = object()
+    try:
+        plugin = package.classFactory(iface)
+        assert plugin._iface is iface
+        assert not hasattr(plugin, "iface")
+        plugin.initGui()
+        plugin.unload()
+    finally:
+        sys.modules.pop(f"{package_name}.plugin", None)
 
 
 def test_layout_root_places_package_at_project_root(tmp_path: Path) -> None:

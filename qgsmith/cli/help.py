@@ -54,6 +54,13 @@ _OPTION_GROUPS = (
 class CommandHelp:
     """Render frame-free help from the registered Typer parameters."""
 
+    def parse_args(self, ctx, args):
+        try:
+            return super().parse_args(ctx, args)
+        except Exception as error:
+            _handle_usage_error(ctx, error)
+            raise
+
     def format_help(self, ctx, formatter):
         formatter.width = _help_width(ctx, formatter.width)
         if self.help:
@@ -164,6 +171,13 @@ class CommandHelp:
 
 
 class HelpGroup(CommandHelp, TyperGroup):
+    def resolve_command(self, ctx, args):
+        try:
+            return super().resolve_command(ctx, args)
+        except Exception as error:
+            _handle_usage_error(ctx, error)
+            raise
+
     def format_usage(self, ctx, formatter):
         if ctx.parent is None:
             formatter.write_usage(
@@ -188,23 +202,6 @@ class HelpCommand(CommandHelp, TyperCommand):
             parts.append("[-- ARGS...]")
         formatter.write_usage(ctx.command_path, " ".join(parts))
 
-    def make_context(self, info_name, args, parent=None, **extra):
-        try:
-            return super().make_context(
-                info_name, args, parent=parent, **extra
-            )
-        except Exception as error:
-            # Typer adds the command context to parse errors such as a
-            # missing required argument. Display that command's help.
-            ctx = getattr(error, "ctx", None)
-            if ctx is not None and getattr(error, "exit_code", None) == 2:
-                typer.echo(
-                    f"error: {message(error.format_message())}", err=True
-                )
-                _echo_error_help(ctx)
-                raise typer.Exit(2) from None
-            raise
-
     def invoke(self, ctx):
         options = ctx.params
         output = Output(
@@ -215,7 +212,7 @@ class HelpCommand(CommandHelp, TyperCommand):
             color=Color(options.get("color") or Color.auto),
         )
         if output.verbose and output.quiet:
-            self._invalid(ctx, "Choose --quiet or --verbose")
+            _invalid(ctx, "Choose --quiet or --verbose")
         ctx.obj = output
         output.stage = ctx.command_path
         try:
@@ -229,16 +226,10 @@ class HelpCommand(CommandHelp, TyperCommand):
             ):
                 return self._run(ctx, output)
         except typer.BadParameter as error:
-            self._invalid(ctx, message(error.format_message()))
+            _invalid(ctx, error.format_message())
         except _OPERATION_ERRORS as error:
             output.diagnostic("error", message(error), "red")
             raise typer.Exit(1) from None
-
-    @staticmethod
-    def _invalid(ctx: typer.Context, text: str) -> NoReturn:
-        typer.echo(f"error: {text}", err=True)
-        _echo_error_help(ctx)
-        raise typer.Exit(2) from None
 
     def _run(self, ctx: typer.Context, output: Output):
         try:
@@ -352,6 +343,20 @@ def _help_width(ctx: typer.Context, fallback: int) -> int:
     return width or fallback
 
 
-def _echo_error_help(ctx: typer.Context) -> None:
+def _handle_usage_error(ctx: typer.Context, error: Exception) -> None:
+    # Typer uses different exception classes across versions and does not
+    # always attach a context to parse errors.
+    format_message = getattr(error, "format_message", None)
+    if (
+        not ctx.resilient_parsing
+        and getattr(error, "exit_code", None) == 2
+        and callable(format_message)
+    ):
+        _invalid(ctx, format_message())
+
+
+def _invalid(ctx: typer.Context, text: str) -> NoReturn:
+    typer.echo(f"error: {message(text)}", err=True)
     ctx.meta["help_to_stderr"] = True
     typer.echo(ctx.get_help(), err=True, color=ctx.color)
+    raise typer.Exit(2) from None

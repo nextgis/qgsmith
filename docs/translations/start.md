@@ -18,7 +18,7 @@ cd maps
 ```
 
 `create` writes a plugin skeleton and `pyproject.toml`. `--layout src` puts
-its Python package in `src/maps/`. `--no-init` skips local QGIS profile,
+its Python package in `src/maps/`. `--no-setup` skips local QGIS profile,
 virtual environment and editor configuration. Run the remaining commands
 from the directory containing `pyproject.toml`.
 
