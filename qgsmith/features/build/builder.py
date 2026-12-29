@@ -27,6 +27,7 @@ from qgsmith.features.i18n.setup import FILES as RUNTIME_FILES
 from qgsmith.features.i18n.setup import RECEIPT as RUNTIME_RECEIPT
 from qgsmith.features.i18n.xml import parse
 from qgsmith.features.project.context import ProjectContext
+from qgsmith.features.project.history import History
 from qgsmith.features.project.metadata import metadata_files
 from qgsmith.features.project.paths import matches, output_path, relative_path
 from qgsmith.features.project.targets import TargetIndex
@@ -91,6 +92,7 @@ class PluginBuilder:
     def build(
         self,
         *,
+        release_notes: bool = False,
         release: bool = False,
         strict: bool = False,
         output: Path | None = None,
@@ -106,7 +108,12 @@ class PluginBuilder:
         """
         try:
             return self._build(
-                release, strict, output, check_inputs, generation
+                release,
+                strict,
+                output,
+                check_inputs,
+                generation,
+                release_notes,
             )
         except (ValueError, OSError, SyntaxError) as error:
             raise BuildError(str(error)) from error
@@ -118,6 +125,7 @@ class PluginBuilder:
         output: Path | None,
         check_inputs: Callable[[frozenset[Path]], None] | None,
         generation: Generation | None,
+        release_notes: bool,
     ) -> BuildResult:
         mapping, index, forms, resources = self.component_targets(output)
         root = Path(self._project.package_name)
@@ -168,7 +176,10 @@ class PluginBuilder:
         ).items():
             index.add(path, origin)
         metadata = self._metadata.render(
-            self._project, delivery.localized_metadata, strict=strict
+            self._project,
+            delivery.localized_metadata,
+            strict=strict,
+            release_notes=release_notes,
         )
         modules = self.compile_forms(
             compiled_forms,
@@ -496,11 +507,25 @@ class PluginBuilder:
             ):
                 raise ValueError(f"Archive translation source differs: {path}")
         if delivery.analysis.metadata_context:
+            actual = (plugin / "metadata.txt").read_text("utf-8")
             text = self._metadata.render(
-                self._project, delivery.localized_metadata, include_extra=False
+                self._project,
+                delivery.localized_metadata,
+                include_extra=False,
+                include_history=False,
             )
             # Build timestamps and Git state may differ at verification time.
-            actual = (plugin / "metadata.txt").read_text("utf-8")
+            if "\n# qgsmith-changelog: " in actual:
+                from qgsmith.features.project.metadata_ini import MetadataIni
+
+                fields = MetadataIni().read(actual, option_name=str)["general"]
+                actual = MetadataIni.serialize(
+                    {
+                        k: v
+                        for k, v in fields.items()
+                        if k != "changelog" and not k.startswith("changelog[")
+                    }
+                )
             extra = self._project.settings("metadata").get("extra", {})
             standard = "".join(
                 line
@@ -532,6 +557,12 @@ class PluginBuilder:
             target = root / relative
             targets.add(target, str(source), repeat=True)
             result[target] = source
+        history = History.configured(self._project)
+        if history:
+            for path in history.files.values():
+                source = self._project.root / path
+                targets.add(root / path, str(source), repeat=True)
+                result[root / path] = source
         return result, targets
 
     def _sources(self, output: Path | None) -> Iterator[tuple[Path, Path]]:

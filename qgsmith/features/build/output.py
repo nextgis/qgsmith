@@ -75,6 +75,7 @@ class BuildDirectory:
     def prepared(
         self,
         *,
+        release_notes: bool = False,
         release: bool = False,
         force: bool = False,
         clean: bool = False,
@@ -135,6 +136,7 @@ class BuildDirectory:
                     generation.reuse = not (force or clean)
 
             result = builder.build(
+                release_notes=release_notes,
                 release=release,
                 output=self.root,
                 check_inputs=guard,

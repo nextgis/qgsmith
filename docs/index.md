@@ -307,6 +307,49 @@ After a partial publication, qgsmith reports the SHA-256 and path to the
 verified ZIP under `.qgsmith/publication-recovery/`. Check the failed
 destination's state before retrying with that archive.
 
+### Versioned release notes
+
+To use [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), explicitly
+connect the Markdown file in `pyproject.toml`. Inline text and plain text
+files remain available. No history file is discovered automatically.
+
+```toml
+[tool.qgsmith.changelog]
+file = "CHANGELOG.md"
+format = "keep-a-changelog"  # default
+history = "all"             # default
+
+[tool.qgsmith.locales.ru]
+changelog = { file = "CHANGELOG.ru.md" }
+```
+
+Use `## [Unreleased]` first, then `## [1.2.3] - 2026-12-30` in descending
+version order, with categories such as `### Fixed` and lists of changes.
+Run `qgsmith project check` to check the structure. Every translated release
+must have the same version and date in the base file. Missing translations
+inherit the entire base entry in `changelog[ru]`. Custom plugin interfaces
+can read these fields; the stock QGIS plugin manager displays `changelog`.
+
+`history` limits the compact text in `metadata.txt` to all versions through
+the project version (`"all"`), its major series (`"major"`), that version
+alone (`"current"`), or a positive integer number of entries including it.
+The ZIP contains the full original files at their project-relative paths.
+
+`qgsmith package build` includes pending changes separately, outside the
+history limit. With Git available, development ZIP names include `-g` and
+the short commit ID. The plugin version always comes from `project.version`.
+If the corresponding `v` tag points to another commit, the development
+build warns and `qgsmith package build --release` fails.
+
+Use `qgsmith package build --release` for a publishable Markdown archive.
+A stable release requires an exact entry. A prerelease without its own entry
+uses nonempty `Unreleased` under the prerelease version. Release builds omit
+other pending changes and the Git filename suffix. A comment in `metadata.txt`
+identifies the base file and build mode so that publication can extract just
+the selected Markdown body from the ZIP even with ZIP comments disabled.
+
+### Development tools
+
 `tools setup` takes any combination of `vscode`, `pre-commit`, `ruff` and
 `gitignore`, or `--all` for all four. `tools list` reports executable
 availability and project configuration; `tools check [NAME...]` checks

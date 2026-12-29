@@ -16,6 +16,7 @@ from zipfile import BadZipFile, ZipFile, ZipInfo
 from qgsmith.features.build.builder import PluginBuilder
 from qgsmith.features.build.versions import plugin_version
 from qgsmith.features.project.context import ProjectContext
+from qgsmith.features.project.history import History
 from qgsmith.features.project.metadata_ini import MetadataIni
 
 from ..packager import PluginPackager
@@ -114,6 +115,7 @@ def check(
     archive: Path | None = None,
     *,
     strict: bool = False,
+    publishing: bool = False,
 ) -> Artifact:
     """Validate the ZIP and decode QGIS release notes exactly once."""
     version = validate_identity(project)
@@ -130,7 +132,8 @@ def check(
                 _unpack(source, root, project.name)
             if not (plugin / "__init__.py").is_file():
                 raise ValueError("Missing plugin __init__.py")
-            metadata = ini.read((plugin / "metadata.txt").read_text("utf-8"))
+            text = (plugin / "metadata.txt").read_text("utf-8")
+            metadata = ini.read(text)
             if strict and ini.warnings:
                 raise ValueError(ini.warnings[0])
         except (BadZipFile, Error) as exc:
@@ -149,7 +152,9 @@ def check(
         fields = metadata["general"]
         if fields["version"] != version:
             raise ValueError("Plugin version differs from pyproject.toml")
-        notes = fields.get("changelog", "")
+        notes = History.archive_notes(
+            plugin, text, version, fields.get("changelog", ""), publishing
+        )
         PluginBuilder(project).verify_translations(root)
         _bandit(root)
         scan_secrets(root)

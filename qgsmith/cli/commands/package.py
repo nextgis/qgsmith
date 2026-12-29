@@ -299,6 +299,13 @@ def pack_plugin(
             "--clean", help="Remove verified build files before generation."
         ),
     ] = False,
+    release: Annotated[
+        bool,
+        typer.Option(
+            "--release",
+            help="Build without a Git suffix; reject a version tag off HEAD.",
+        ),
+    ] = False,
     check_archive: Annotated[
         bool,
         typer.Option(
@@ -337,6 +344,7 @@ def pack_plugin(
                 force=force,
                 clean=clean,
                 dirty=dirty,
+                release=release,
             )
         )
     info = PackageInfo.read(archive)

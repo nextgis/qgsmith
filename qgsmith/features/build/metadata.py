@@ -10,6 +10,7 @@ from pathlib import Path
 from packaging.version import Version
 
 from qgsmith.features.project.context import ProjectContext
+from qgsmith.features.project.history import History
 from qgsmith.features.project.metadata import (
     TEXT_FIELDS,
     URL_FIELDS,
@@ -145,6 +146,8 @@ class MetadataRenderer:
         strict: bool = False,
         warn: Callable[[str], None] | None = None,
         include_extra: bool = True,
+        release_notes: bool = False,
+        include_history: bool = True,
     ) -> str:
         """Render metadata, inheriting missing localized author fields.
 
@@ -193,10 +196,16 @@ class MetadataRenderer:
                     raise MetadataError(f"{key} must be a boolean")
                 lines[field] = str(settings[key])
         lines.update(_locales(project, translations or {}, authors))
+        history = History.configured(project) if include_history else None
+        if history:
+            lines.update(history.fields(Version(version), release_notes, warn))
         if include_extra:
             lines.update(
                 ExtraMetadata(project).render(
                     STANDARD_FIELDS.copy(), strict, warn
                 )
             )
-        return MetadataIni.serialize(lines)
+        text = MetadataIni.serialize(lines)
+        if history:
+            text += history.marker(release_notes)
+        return text

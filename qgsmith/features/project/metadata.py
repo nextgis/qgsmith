@@ -82,11 +82,21 @@ def _long_text(root: Path, key: str, value: Any) -> str:
     return value.strip()
 
 
+def markdown_history(value: object) -> bool:
+    """Recognize explicitly configured structured release notes."""
+    return isinstance(value, dict) and (
+        bool(value.keys() & {"format", "history"})
+        or str(value.get("file", "")).lower().endswith(".md")
+    )
+
+
 def translated_fields(root: Path, values: dict) -> dict[str, str]:
     """Read translatable metadata fields, including file-backed text."""
     result = {}
     for key, field in TEXT_FIELDS.items():
         if key in values:
+            if key == "changelog" and markdown_history(values[key]):
+                continue
             if key in ("about", "changelog"):
                 result[field] = _long_text(root, key, values[key])
             else:
@@ -132,5 +142,5 @@ def metadata_files(project: ProjectContext) -> set[Path]:
         for group in groups
         if isinstance(group, dict)
         for key in ("about", "changelog")
-        if isinstance(value := group.get(key), dict) and set(value) == {"file"}
+        if isinstance(value := group.get(key), dict) and "file" in value
     }

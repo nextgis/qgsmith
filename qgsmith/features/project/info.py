@@ -19,6 +19,7 @@ from qgsmith.features.resources.compiler import collections
 
 from .configuration import ConfigurationCache, ConfigurationError, QgisTarget
 from .context import ProjectContext
+from .history import History
 from .metadata import (
     MetadataError,
     author_fields,
@@ -151,6 +152,9 @@ def _metadata(
 
     if version is not None:
         result["experimental"] = Version(version).is_prerelease
+        history = History.configured(project)
+        if history:
+            result.update(history.fields(Version(version), False, None))
     for key, field in FLAGS.items():
         if key not in settings:
             continue

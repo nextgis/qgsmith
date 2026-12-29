@@ -113,7 +113,7 @@ def snapshot(
             path = root / archive.name
             copyfile(archive, path)
         with step(f"Checking {path.name}"):
-            artifact = check(project, path)
+            artifact = check(project, path, publishing=True)
             # Adapters receive the working copy, never the recovery copy.
             reserve = root / "verified" / path.name
             reserve.parent.mkdir()

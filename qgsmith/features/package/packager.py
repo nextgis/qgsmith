@@ -3,6 +3,7 @@
 """Create a distributable zip archive for a QGIS plugin."""
 
 import json
+import logging
 import os
 import shutil
 import stat
@@ -45,12 +46,13 @@ class PackError(RuntimeError):
 
 @dataclass(frozen=True)
 class PackOptions:
-    """Select the archive directory, regeneration and build cleanup."""
+    """Select the archive directory, regeneration, cleanup and release mode."""
 
     output: Path | None = None
     force: bool = False
     clean: bool = False
     dirty: bool | None = None
+    release: bool = False
 
 
 class PluginPackager:
@@ -88,7 +90,7 @@ class PluginPackager:
             ) from error
         return bool(status)
 
-    def _comment(self, options: PackOptions) -> bytes:
+    def _comment(self, options: PackOptions, commit: str | None) -> bytes:
         project = self._project
         settings = project.settings("package").get("metadata", {})
         if not isinstance(settings, dict):
@@ -112,7 +114,13 @@ class PluginPackager:
             and (project.root / ".git").exists()
             and shutil.which("git")
         ):
-            data["git"] = self._revision(options.dirty)
+            data["git"] = {
+                "dirty": self.has_changes()
+                if options.dirty is None
+                else options.dirty,
+            }
+            if commit is not None:
+                data["git"]["commit"] = commit
         comment = json.dumps(
             data, ensure_ascii=False, allow_nan=False
         ).encode()
@@ -120,46 +128,66 @@ class PluginPackager:
             raise PackError("ZIP comment exceeds 65535 bytes")
         return comment
 
-    def _revision(self, dirty: bool | None) -> dict:
-        if dirty is None:
-            dirty = self.has_changes()
+    def _rev_parse(self, *args: str) -> str | None:
+        root = self._project.root
+        if not (root / ".git").exists():
+            return None
         try:
-            commit = subprocess.check_output(
-                ["git", "rev-parse", "--verify", "HEAD"],
-                cwd=self._project.root,
+            output = subprocess.check_output(
+                ["git", "rev-parse", *args],
+                cwd=root,
                 env={
                     k: v
                     for k, v in os.environ.items()
                     if not k.startswith("GIT_")
                 },
+                stdin=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=5,
                 text=True,
             ).strip()
         except (OSError, subprocess.SubprocessError):
-            return {"dirty": dirty}
-        return {"commit": commit, "dirty": dirty}
+            return None
+        return output or None
+
+    def _check_version_tag(
+        self, version: str, commit: str | None, *, release: bool
+    ) -> None:
+        if commit is None:
+            return
+        tag = f"v{version}"
+        tagged_commit = self._rev_parse(
+            "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"
+        )
+        if tagged_commit is None or tagged_commit == commit:
+            return
+        message = f"Git tag {tag} does not point to HEAD."
+        if release:
+            raise PackError(message)
+        logging.getLogger(__name__).warning(message)
 
     def pack(self, options: PackOptions | None = None) -> Path:
-        """Write the archive atomically and retain the shared plugin build."""
-        options = options or PackOptions()
-        archive = self.archive_target(options)
-        receipt = self._receipt_for(archive)
-        return self._pack(archive, options, receipt)
+        """Write the archive atomically and retain the shared plugin build.
+
+        :param options: Use a Git-suffixed name when possible unless releasing.
+        :raises PackError: If releasing with a version tag on another commit.
+        """
+        return self._pack(options or PackOptions())
 
     def pack_temporary(self, directory: Path) -> Path:
-        """Build a ZIP in a private directory without a receipt."""
-        options = PackOptions(output=directory)
-        return self._pack(self.archive_target(options), options, None)
+        """Build a temporary release ZIP without writing a receipt."""
+        return self._pack(
+            PackOptions(output=directory, release=True), temporary=True
+        )
 
-    def _pack(
-        self,
-        archive: Path,
-        options: PackOptions,
-        receipt: ArtifactReceipt | None,
-    ) -> Path:
+    def _pack(self, options: PackOptions, *, temporary: bool = False) -> Path:
+        version = self._version()
+        commit = self._rev_parse("--verify", "--quiet", "HEAD^{commit}")
+        self._check_version_tag(version, commit, release=options.release)
+        archive = self._archive_target(options, version, commit)
+        receipt = None if temporary else self._receipt_for(archive)
         build = BuildDirectory(self._project)
-        comment = self._comment(options)
+        comment = self._comment(options, commit)
 
         def verify_inputs(inputs: frozenset[Path]) -> None:
             self._check_inputs(archive, inputs, receipt)
@@ -172,6 +200,7 @@ class PluginPackager:
 
         with build.prepared(
             release=True,
+            release_notes=options.release,
             force=options.force,
             clean=options.clean,
             check_inputs=verify_inputs,
@@ -186,24 +215,38 @@ class PluginPackager:
     def archive_target(self, options: PackOptions | None = None) -> Path:
         """Resolve and validate the archive location without writing it."""
         options = options or PackOptions()
-        package = self._project.package_name
+        version = self._version()
+        commit = self._rev_parse("--verify", "--quiet", "HEAD^{commit}")
+        return self._archive_target(options, version, commit)
+
+    def _version(self) -> str:
         version = self._project.project_settings.get("version", "")
         if not version:
             raise PackError(
                 f"{self._project.root / 'pyproject.toml'} has no "
                 "[project].version"
             )
+        return plugin_version(version)
+
+    def _archive_target(
+        self, options: PackOptions, version: str, commit: str | None
+    ) -> Path:
+        package = self._project.package_name
         name = filename(
             self._project.settings("package").get(
                 "filename", "{package}-{version}.zip"
             ),
             {
                 "package": package,
-                "version": plugin_version(version),
+                "version": version,
             },
             ".zip",
             "package.filename",
         )
+        if not options.release and commit is not None:
+            short_commit = self._rev_parse("--short", commit)
+            if short_commit is not None:
+                name = f"{name.removesuffix('.zip')}-g{short_commit}.zip"
         output = options.output or self._project.output_directory(
             "package", "dist"
         )

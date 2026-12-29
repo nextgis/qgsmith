@@ -12,6 +12,54 @@ from qgsmith.features.package.publishing.service import snapshot
 from qgsmith.features.package.validation.check import check
 
 
+@pytest.mark.parametrize(
+    "history,count", [("all", 3), ("major", 2), (2, 2), ("current", 1)]
+)
+def test_markdown_snapshot(project, history, count):
+    project.project_settings["version"] = "1.1.0"
+    project.qgsmith_settings.update(
+        changelog={"file": "docs/changes.md", "history": history},
+        locales={"ru": {"changelog": {"file": "ru.md"}}},
+        package={"metadata": {"enabled": False}},
+    )
+    source = project.root / "docs/changes.md"
+    source.parent.mkdir()
+    body = "### Added\n\n- **New** 20% faster."
+    source.write_text(
+        "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- Next.\n\n"
+        f"## [1.1.0] - 2026-03-01\n\n{body}\n\n"
+        "## [1.0.0] - 2026-02-01\n\n### Fixed\n\n- Earlier.\n\n"
+        "## [0.1.0] - 2026-01-01\n\n### Added\n\n- First.\n"
+    )
+    (project.root / "ru.md").write_text(
+        "# Changelog\n\n## [1.1.0] - 2026-03-01\n\n"
+        "### Добавлено\n\n- Быстрее.\n",
+        encoding="utf-8",
+    )
+    with snapshot(project, None) as artifact:
+        assert artifact.notes.strip() == body
+        path = project.root / "saved.zip"
+        path.write_bytes(artifact.path.read_bytes())
+        with ZipFile(path) as archive:
+            assert (
+                archive.read(f"{project.name}/docs/changes.md")
+                == source.read_bytes()
+            )
+            ini = ConfigParser()
+            ini.read_string(
+                archive.read(f"{project.name}/metadata.txt").decode()
+            )
+            fields = ini["general"]
+            assert "Next." not in fields["changelog"]
+            assert "New 20% faster." in fields["changelog"]
+            assert "Быстрее." in fields["changelog[ru]"]
+            assert fields["changelog[ru]"].count("•") == count
+            assert ("Earlier." in fields["changelog[ru]"]) == (count >= 2)
+    source.unlink()
+    with snapshot(project, path) as artifact:
+        assert artifact.notes.strip() == body
+
+
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     validation = import_module("qgsmith.features.package.validation.check")
@@ -19,6 +67,66 @@ def project(tmp_path, monkeypatch):
     monkeypatch.setattr(validation, "scan_secrets", lambda root: None)
     monkeypatch.setattr(validation, "style_report", lambda root: "")
     return _project(tmp_path)
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, "latest", 1.5])
+def test_invalid_history_limit(project, limit):
+    project.qgsmith_settings["changelog"] = {
+        "file": "CHANGELOG.md",
+        "history": limit,
+    }
+    with pytest.raises(RuntimeError, match="changelog.history"):
+        PluginPackager(project).pack()
+
+
+@pytest.mark.parametrize(
+    "heading", ["0.1.1] - 2026-01-01", "0.1.0] - 2026-01-02"]
+)
+def test_translation_requires_matching_base_entry(project, heading):
+    project.qgsmith_settings.update(
+        changelog={"file": "CHANGELOG.md"},
+        locales={"de": {"changelog": {"file": "de.md"}}},
+    )
+    for path, title in [
+        ("CHANGELOG.md", "0.1.0] - 2026-01-01"),
+        ("de.md", heading),
+    ]:
+        (project.root / path).write_text(
+            f"# Changelog\n\n## [{title}\n\n### Fixed\n\n- Item.\n"
+        )
+    with pytest.raises(RuntimeError, match="inconsistent version or date"):
+        PluginPackager(project).pack()
+
+
+def test_development_history_and_rc(project):
+    project.qgsmith_settings["changelog"] = {
+        "file": "CHANGELOG.md",
+        "history": 1,
+    }
+    source = project.root / "CHANGELOG.md"
+    source.write_text(
+        "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- **Next**.\n\n"
+        "## [0.1.0] - 2026-01-01\n\n### Added\n\n- First.\n"
+    )
+    path = PluginPackager(project).pack()
+    with ZipFile(path) as archive:
+        text = archive.read(f"{project.name}/metadata.txt").decode()
+        assert text.index("Unreleased") < text.index("First.")
+    with pytest.raises(ValueError, match="--release"), snapshot(project, path):
+        pass
+    project.project_settings["version"] = "0.2.0rc1"
+    with snapshot(project, None) as artifact:
+        assert artifact.notes.strip() == "### Fixed\n\n- **Next**."
+        with ZipFile(artifact.path) as archive:
+            text = archive.read(f"{project.name}/metadata.txt").decode()
+            assert "changelog=0.2.0rc1" in text
+            assert "First." not in text
+    project.project_settings["version"] = "0.2.0"
+    with (
+        pytest.raises((ValueError, RuntimeError), match="Missing changelog"),
+        snapshot(project, None),
+    ):
+        pass
 
 
 @pytest.mark.parametrize("enabled", [False, True])

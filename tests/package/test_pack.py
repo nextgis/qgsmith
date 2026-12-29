@@ -64,6 +64,135 @@ def test_archive_comment(tmp_path):
         assert archive.comment == b""
 
 
+def _git(project: ProjectContext, *args: str) -> str:
+    return subprocess.check_output(
+        [
+            "git",
+            "-c",
+            "user.name=QGSmith Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "tag.gpgSign=false",
+            *args,
+        ],
+        cwd=project.root,
+        text=True,
+    ).strip()
+
+
+def test_build_modes_with_matching_tag(tmp_path, monkeypatch):
+    project = _project(tmp_path)
+    monkeypatch.chdir(project.root)
+    with (project.root / "pyproject.toml").open("a", encoding="utf-8") as file:
+        file.write(
+            '\n[tool.qgsmith.package]\nfilename = "{version}-{package}.zip"\n'
+            "[tool.qgsmith.package.metadata]\ngit-info = false\n"
+        )
+    _git(project, "init", "-q")
+    _git(project, "add", ".")
+    _git(project, "commit", "-qm", "Initial project")
+    _git(project, "tag", "-am", "First release", "v0.1.0")
+    head = _git(project, "rev-parse", "--short", "HEAD")
+
+    runner = CliRunner()
+    args = ["package", "build", "--json", "-o", str(tmp_path / "artifacts")]
+    for flags, stem in [
+        ([], f"my-plugin-g{head}"),
+        (["--release"], "my-plugin"),
+    ]:
+        result = runner.invoke(app, [*args, *flags, "--yes"])
+        assert result.exit_code == 0, result.output
+        response = json.loads(result.stdout)
+        data = response["data"]
+        assert not any(
+            "Git tag" in warning for warning in response["warnings"]
+        )
+        assert data["version"] == "0.1.0"
+        assert "git" not in data["buildInfo"]
+        archive = Path(data["path"])
+        assert archive.name == f"0.1.0-{stem}.zip"
+        assert archive.is_file()
+
+
+def test_temporary_zip_uses_release_mode(tmp_path):
+    project = _project(tmp_path)
+    _git(project, "init", "-q")
+    _git(project, "add", ".")
+    _git(project, "commit", "-qm", "Initial project")
+    packager = PluginPackager(project)
+
+    archive = packager.pack_temporary(tmp_path / "snapshot")
+    assert archive.name == "my-plugin-0.1.0.zip"
+    assert archive.is_file()
+
+    _git(project, "tag", "v0.1.0")
+    _git(project, "commit", "--allow-empty", "-qm", "Later commit")
+    with pytest.raises(
+        PackError, match="Git tag v0.1.0 does not point to HEAD"
+    ):
+        packager.pack_temporary(tmp_path / "snapshot")
+
+
+def test_tag_on_another_commit_warns_for_build_and_blocks_release(
+    tmp_path, monkeypatch
+):
+    project = _project(tmp_path)
+    monkeypatch.chdir(project.root)
+    _git(project, "init", "-q")
+    _git(project, "add", ".")
+    _git(project, "commit", "-qm", "Initial project")
+    _git(project, "tag", "v0.1.0")
+    _git(project, "commit", "--allow-empty", "-qm", "Later commit")
+
+    runner = CliRunner()
+    args = ["package", "build", "--json"]
+    message = "Git tag v0.1.0 does not point to HEAD."
+    result = runner.invoke(app, [*args, "--release", "--yes"])
+    assert result.exit_code == 1, result.output
+    assert message in result.stderr
+    assert not (project.root / "build").exists()
+    assert not (project.root / "dist").exists()
+
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    response = json.loads(result.stdout)
+    assert message in response["warnings"]
+    commit = _git(project, "rev-parse", "HEAD")
+    head = _git(project, "rev-parse", "--short", "HEAD")
+    assert (
+        Path(response["data"]["path"]).name == f"my-plugin-0.1.0-g{head}.zip"
+    )
+    assert response["data"]["buildInfo"]["git"] == {
+        "commit": commit,
+        "dirty": False,
+    }
+    assert PluginPackager(project).archive_target().name == (
+        f"my-plugin-0.1.0-g{head}.zip"
+    )
+
+
+@pytest.mark.parametrize("release", [False, True])
+def test_package_build_without_git_executable(tmp_path, monkeypatch, release):
+    project = _project(tmp_path)
+    monkeypatch.chdir(project.root)
+    _git(project, "init", "-q")
+    _git(project, "add", ".")
+    _git(project, "commit", "-qm", "Initial project")
+    monkeypatch.setenv("PATH", "")
+
+    args = ["package", "build", "--json"]
+    if release:
+        args.append("--release")
+    result = CliRunner().invoke(app, args)
+
+    assert result.exit_code == 0, result.output
+    assert Path(json.loads(result.stdout)["data"]["path"]).is_file()
+    assert (project.root / "dist/my-plugin-0.1.0.zip").is_file()
+
+
 def _project(tmp_path: Path) -> ProjectContext:
     root = tmp_path / "plugin"
     root.mkdir(parents=True)
