@@ -11,6 +11,7 @@ from qgsmith.features.forms.compiler import (
     form_targets,
     read_form,
 )
+from qgsmith.features.forms.generator import qt5_form
 from qgsmith.features.i18n.catalogs.project import analyze
 from qgsmith.features.i18n.compilation.compiler import Delivery
 from qgsmith.features.i18n.model import Analysis
@@ -24,6 +25,7 @@ from .builder import PluginBuilder
 from .destination import check_package_destination
 from .metadata import MetadataRenderer
 from .publication import BuildPublication
+from .versions import qgis_bounds
 
 _CHECK_ERRORS = (
     ValueError,
@@ -236,7 +238,7 @@ class ProjectCheck:
         for path, source in forms:
             if path.suffix == ".ui":
                 with check.capture():
-                    read_form(source)
+                    self._runtime_form(source, check)
         compiled_forms = [item for item in forms if item[0].suffix == ".py"]
         if not compiled_forms:
             return forms
@@ -250,6 +252,18 @@ class ProjectCheck:
                 resources=resources or [],
             )
         return forms
+
+    def _runtime_form(self, source: Path, check: ComponentCheck) -> None:
+        data = read_form(self._project, source)
+        spec = self._project.qgsmith_settings.get("requires-qgis", "")
+        if spec and int(qgis_bounds(spec)[0].split(".")[0]) >= 4:
+            return
+        if qt5_form(data) != data:
+            check.report(
+                f"{source}: scoped Qt enums may fail to load with PyQt5; "
+                "set forms.fix-ui = true to adapt packaged forms",
+                warning=True,
+            )
 
     def _translations(
         self, output: Path | None, index: TargetIndex, check: ComponentCheck

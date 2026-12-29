@@ -11,11 +11,11 @@ from qgsmith.features.i18n.setup import FILES, RECEIPT, RuntimeReceipt
 from qgsmith.features.i18n.xml import DesignerForm
 from qgsmith.features.project.context import ProjectContext
 from qgsmith.features.project.modules import ModuleLayout
-from qgsmith.features.project.paths import relative_path
+from qgsmith.features.project.paths import matches, relative_path
 from qgsmith.features.project.targets import TargetIndex
 from qgsmith.features.resources.compiler import Collection, collections
 
-from .generator import FormCode, generate, prepare
+from .generator import FormCode, generate, prepare, qt5_form
 
 _RESOURCE_PROPERTIES = {
     "pixmap",
@@ -98,6 +98,8 @@ class FormRules:
     def __init__(self, project: ProjectContext):
         self.project = project
         self.settings = project.settings("forms")
+        if not isinstance(self.settings.get("fix-ui", False), bool):
+            raise ValueError("forms.fix-ui must be a boolean")
         self.compile = self.settings.get("compile", True)
         if not isinstance(self.compile, bool):
             raise ValueError("forms.compile must be a boolean")
@@ -222,13 +224,15 @@ def form_targets(
     )
 
 
-def read_form(form: Path) -> bytes:
-    """Validate a Designer file and return its original, unprocessed bytes."""
+def read_form(project: ProjectContext, form: Path) -> bytes:
+    """Return runtime delivery bytes without rewriting the Designer input."""
     try:
         data = form.read_bytes()
         if not DesignerForm(data).context.strip():
             raise ValueError("Expected a Qt Designer form with a class")
-        return data
+        return (
+            qt5_form(data) if project.settings("forms").get("fix-ui") else data
+        )
     except (ValueError, ET.ParseError) as error:
         raise ValueError(f"{form}: {error}") from error
 
@@ -239,11 +243,15 @@ def compile_forms(
     """Check configured targets and return Python output when enabled."""
     targets = form_targets(project)
     target_index = TargetIndex()
+    exclusions = project.source_exclusions()
     for path, form in targets:
         source = project.source_root / path
+        relative = source.relative_to(project.root).as_posix()
         if path.suffix == ".ui":
-            read_form(form)
-        elif source.exists() or source.is_symlink():
+            read_form(project, form)
+        elif source.is_symlink() or (
+            source.exists() and not matches(relative, exclusions)
+        ):
             target_index.add(path, str(source))
         target_index.add(path, str(form))
     targets = [item for item in targets if item[0].suffix == ".py"]

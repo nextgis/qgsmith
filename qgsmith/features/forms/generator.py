@@ -9,6 +9,43 @@ from xml.etree import ElementTree as ET
 from qgsmith.features.i18n.xml import DesignerForm
 
 
+def qt5_form(data: bytes) -> bytes:
+    """Flatten Qt Designer scoped enum members for PyQt5's uic parser.
+
+    Only enum and flag values use this syntax. Translatable text, custom
+    widget namespaces and the original Designer file must stay untouched.
+    """
+    root = DesignerForm(data).root
+    changed = False
+    for node in root.iter():
+        if node.tag not in {"enum", "set"} or not node.text:
+            continue
+        value = "|".join(_qt5_member(v) for v in node.text.split("|"))
+        if value != node.text:
+            node.text = value
+            changed = True
+    return ET.tostring(root, encoding="utf-8") if changed else data
+
+
+def _qt5_member(value: str) -> str:
+    parts = value.strip().split("::")
+    if (
+        len(parts) == 3
+        and parts[0]
+        in {
+            "Qt",
+            "QAbstractItemView",
+            "QDialogButtonBox",
+            "QFrame",
+            "QLayout",
+            "QSizePolicy",
+        }
+        and all(part.isidentifier() for part in parts)
+    ):
+        return f"{parts[0]}::{parts[2]}"
+    return value
+
+
 def prepare(data: bytes) -> tuple[bytes, dict[str, str]]:
     form = DesignerForm(data)
     root = form.root
@@ -36,6 +73,8 @@ def prepare(data: bytes) -> tuple[bytes, dict[str, str]]:
 
 
 def generate(data: bytes, tool: str) -> str:
+    if tool == "pyuic5":
+        data = qt5_form(data)
     with TemporaryDirectory() as folder:
         path = Path(folder) / "form.ui"
         path.write_bytes(data)

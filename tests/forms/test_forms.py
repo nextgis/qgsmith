@@ -12,8 +12,14 @@ from typer.testing import CliRunner
 from qgsmith.cli.app import app
 from qgsmith.features.build.builder import BuildError, PluginBuilder
 from qgsmith.features.forms.compiler import form_targets
-from qgsmith.features.forms.generator import FormCode, generate, prepare
+from qgsmith.features.forms.generator import (
+    FormCode,
+    generate,
+    prepare,
+    qt5_form,
+)
 from qgsmith.features.package.packager import PluginPackager
+from qgsmith.features.plugin.installer import InstallOptions, PluginInstaller
 from qgsmith.features.project.context import ProjectLocator
 
 FORM = """<ui version="4.0" idbasedtr="true"><class>Panel</class>
@@ -53,6 +59,50 @@ def project(tmp_path, monkeypatch):
 
 def run(*args):
     return CliRunner().invoke(app, list(args))
+
+
+def test_qt5_scoped_enums_and_flags_only():
+    data = b"""<ui><class>Panel</class>
+    <enum>Qt::Orientation::Horizontal</enum>
+    <enum>QSizePolicy::Policy::Preferred</enum>
+    <enum>Qt::TextFormat::RichText</enum>
+    <enum>QFrame::Shape::NoFrame</enum>
+    <set>Qt::AlignmentFlag::AlignLeft|Qt::AlignTop</set>
+    <set>QDialogButtonBox::StandardButton::Ok</set>
+    <string>Qt::TextFormat::RichText</string>
+    <enum>QCustom::Mode::Value</enum></ui>"""
+    converted = qt5_form(data)
+    for scoped in (
+        b"Orientation",
+        b"Policy",
+        b"Shape",
+        b"AlignmentFlag",
+        b"StandardButton",
+    ):
+        assert b"::" + scoped + b"::" not in converted
+    assert b"<enum>Qt::RichText</enum>" in converted
+    assert b"Qt::AlignLeft|Qt::AlignTop" in converted
+    assert b"<string>Qt::TextFormat::RichText</string>" in converted
+    assert b"QCustom::Mode::Value" in converted
+    assert qt5_form(converted) == converted
+
+
+@pytest.mark.parametrize("minimum,warning", [("3.32", True), ("4.0", False)])
+def test_runtime_enum_warning_preserves_source(project, minimum, warning):
+    Path("pyproject.toml").write_text(
+        CONFIG.replace("3.32", minimum) + "compile=false\n"
+    )
+    form = project / "shared/dialogs/panel.ui"
+    xml = (
+        '<ui><class>Panel</class><widget class="QSlider" name="Panel">'
+        '<property name="orientation"><enum>Qt::Orientation::Horizontal</enum>'
+        "</property></widget></ui>"
+    )
+    form.write_text(xml)
+    result = run("project", "check")
+    assert result.exit_code == 0, result.output
+    assert ("scoped Qt enums" in result.output) is warning
+    assert form.read_text() == xml
 
 
 def test_override_inheritance_and_order(project, caplog):
@@ -137,10 +187,49 @@ def test_copy_mode_preserves_bytes_without_generation(project, monkeypatch):
         builder.verify_translations(Path("build"))
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_runtime_enum_delivery(project, enabled):
+    source = project / "shared/dialogs/panel.ui"
+    original = (
+        b'<ui version="4.0"><class>Panel</class>\r\n'
+        b'<widget class="QSlider" name="Panel"><property name="orientation">'
+        b"<enum>Qt::Orientation::Horizontal</enum></property></widget></ui>"
+    )
+    source.write_bytes(original)
+    Path("pyproject.toml").write_text(
+        CONFIG
+        + ("fix-ui=true\n" if enabled else "")
+        + "[tool.qgsmith.forms.overrides]\n"
+        '"src/demo/**/*.ui"={compile=false}\n'
+    )
+    expected = qt5_form(original) if enabled else original
+    result = run("project", "check")
+    assert result.exit_code == 0, result.output
+    assert ("forms.fix-ui" in result.output) != enabled
+    assert run("forms", "compile").exit_code == 0
+    target = Path("demo/shared/dialogs/panel.ui")
+    assert (Path("build") / target).read_bytes() == expected
+    assert "current" in run("forms", "list").stdout
+    context = ProjectLocator().discover()
+    with ZipFile(PluginPackager(context).pack()) as archive:
+        assert archive.read(target.as_posix()) == expected
+    PluginBuilder(context).verify_translations(Path("build"))
+    for editable in (False, True):
+        output = context.root / f"profile-{editable}"
+        PluginInstaller(context).install(
+            InstallOptions(output=output, editable=editable)
+        )
+        installed = output / target
+        assert installed.read_bytes() == expected
+        assert installed.is_symlink() == (editable and not enabled)
+    assert source.read_bytes() == original
+
+
 @pytest.mark.parametrize(
     ("config", "error"),
     [
         ('compile="false"', "forms.compile must be a boolean"),
+        ('fix-ui="false"', "forms.fix-ui must be a boolean"),
         ('compile=false\nfilename="ui_{stem}.py"', "Expected a .ui filename"),
         ('compile=false\nfilename="../{stem}.ui"', "Invalid forms.filename"),
     ],
@@ -386,7 +475,12 @@ class Child(Parent):
     def title(self): return qtTr(self, 'Open', 'verb')
 """)
     (project / "text.ui").write_text(
-        FORM.replace('idbasedtr="true"', 'idbasedtr="false"')
+        FORM.replace('idbasedtr="true"', 'idbasedtr="false"').replace(
+            '<widget class="QLabel" name="label">',
+            '<widget class="QLabel" name="label">'
+            '<property name="alignment"><set>Qt::AlignmentFlag::AlignLeft|'
+            "Qt::AlignmentFlag::AlignTop</set></property>",
+        )
     )
     (project / "text.ts").write_text("""<TS version="2.1" language="ru">
 <context><name>Panel</name><message><source>Open</source>

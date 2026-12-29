@@ -151,13 +151,16 @@ def _compare(project: ProjectContext, artifact: Artifact) -> None:
             != build.metadata.splitlines()
         ):
             raise ValueError("ZIP metadata differs from project metadata")
-        for dest, source in build.mapping.items():
+        sources = build.mapping | {
+            path: source for path, (source, _) in build.runtime_forms.items()
+        }
+        for dest, source in sources.items():
             relative = source.resolve().relative_to(project.root).as_posix()
-            if (
-                relative not in tracked
-                or source.is_symlink()
-                or archive.read(dest.as_posix()) != source.read_bytes()
-            ):
+            if relative not in tracked or source.is_symlink():
+                raise ValueError(f"Source mismatch: {relative}")
+            adapted = build.runtime_forms.get(dest)
+            data = adapted[1] if adapted else source.read_bytes()
+            if archive.read(dest.as_posix()) != data:
                 raise ValueError(f"Source mismatch: {relative}")
 
 

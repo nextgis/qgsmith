@@ -51,6 +51,7 @@ class BuildResult:
     translations: dict[Path, bytes]
     metadata_path: Path
     inputs: frozenset[Path]
+    runtime_forms: dict[Path, tuple[Path, bytes]]
 
     def generated(self) -> Iterator[tuple[Path, bytes]]:
         """Yield generated files as their exact delivery bytes."""
@@ -60,6 +61,8 @@ class BuildResult:
             for path, code in self.resources.items()
         )
         yield from self.translations.items()
+        for path, (_, data) in self.runtime_forms.items():
+            yield path, data
 
     def paths(self) -> list[Path]:
         """List the complete payload in stable order."""
@@ -69,6 +72,7 @@ class BuildResult:
                 self.metadata_path,
                 *self.resources,
                 *self.translations,
+                *self.runtime_forms,
             )
         )
 
@@ -133,10 +137,15 @@ class PluginBuilder:
             runtime_inputs = {}
         if check_inputs is not None:
             check_inputs(frozenset(inputs))
+        runtime_forms = {}
         for path, form in forms:
             if path.suffix == ".ui":
-                read_form(form)
-                mapping[root / path] = form
+                data = read_form(self._project, form)
+                if self._project.settings("forms").get("fix-ui"):
+                    mapping.pop(root / path, None)
+                    runtime_forms[root / path] = (form, data)
+                else:
+                    mapping[root / path] = form
         delivery = analyze_delivery(self._project, output=output)
         inputs.update(delivery.analysis.inputs)
         if check_inputs is not None:
@@ -147,6 +156,7 @@ class PluginBuilder:
             }
             targets.update(root / resource.target for resource in resources)
             targets.add(metadata_path)
+            targets.update(runtime_forms)
             generation.check_targets(targets, inputs)
         translations = self._compile_translations(
             delivery,
@@ -182,6 +192,7 @@ class PluginBuilder:
             translations,
             metadata_path,
             frozenset(inputs),
+            runtime_forms,
         )
 
     def component_targets(
@@ -437,7 +448,7 @@ class PluginBuilder:
             if not target.is_file():
                 raise ValueError(f"Missing or outdated form: {relative}")
             if path.suffix == ".ui":
-                matches = target.read_bytes() == read_form(form)
+                matches = target.read_bytes() == read_form(self._project, form)
             else:
                 matches = target.read_text("utf-8") == forms[relative]
             if not matches:

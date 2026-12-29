@@ -92,7 +92,7 @@ class ComponentBuild:
             if generation is not None:
                 generation.check_targets(set(targets), inputs)
             payload = {
-                name / path: read_form(source)
+                name / path: read_form(project, source)
                 for path, source in selected_forms
                 if path.suffix == ".ui"
             }
@@ -245,7 +245,7 @@ class ComponentBuild:
                 (publication.root / target).relative_to(self.project.root)
             ),
             "status": publication.target_status(
-                target, None, expected=source.read_bytes()
+                target, None, expected=read_form(self.project, source)
             ),
         }
 

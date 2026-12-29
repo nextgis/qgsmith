@@ -131,7 +131,7 @@ def test_preview_failure_has_no_success_result(tmp_path, monkeypatch):
 def test_preview_offscreen_in_real_qgis(tmp_path):
     executable = os.getenv("QGSMITH_PREVIEW_QGIS")
     if not executable:
-        pytest.skip("Set QGSMITH_PREVIEW_QGIS to a discoverable QGIS launcher")
+        pytest.skip("Set QGSMITH_PREVIEW_QGIS to a QGIS launcher or selector")
 
     env = os.environ.copy()
     for key in (
@@ -176,8 +176,6 @@ def test_preview_offscreen_in_real_qgis(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["data"] == {"file": str(form)}
-    shown = (tmp_path / "shown.txt").read_text()
-    assert shown == "QgsProjectionSelectionWidget"
     assert form.read_text() == _FORM
     assert not list(Path(env["QGIS_CUSTOM_CONFIG_PATH"]).iterdir())
     assert not list(tmp_path.glob("qgsmith-preview-*"))
@@ -195,6 +193,27 @@ def test_preview_offscreen_in_real_qgis(tmp_path):
     assert not result.stdout
     assert f"Could not preview {form}" in result.stderr
     assert "ParseError" in result.stderr and "Traceback" not in result.stderr
+    assert not list(tmp_path.glob("qgsmith-preview-*"))
+
+    form.write_text(
+        _FORM.replace(
+            "QgsProjectionSelectionWidget", "QgsUnavailableWidget"
+        ).replace("qgsprojectionselectionwidget.h", "qgsunavailablewidget.h"),
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        command,
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 1, result.stderr
+    assert not result.stdout
+    assert f"Could not preview {form}" in result.stderr
+    assert "qgsunavailablewidget" in result.stderr.lower()
+    assert "Traceback" not in result.stderr
     assert not list(tmp_path.glob("qgsmith-preview-*"))
 
 
@@ -218,19 +237,24 @@ from pathlib import Path
 from qgis.core import QgsApplication
 from qgis.gui import QgsProjectionSelectionWidget
 from qgis.PyQt.QtCore import QTimer
-from qgis.PyQt.QtWidgets import QDialog
+from qgis.PyQt.QtWidgets import QDialog, QPushButton
 
 
 class PreviewCheck(QDialog):
     def showEvent(self, event):
         super().showEvent(event)
-        QTimer.singleShot(0, self.close)
+        QTimer.singleShot(0, self.check_widgets)
+
+    def check_widgets(self):
         settings = Path(QgsApplication.qgisSettingsDirPath()).resolve()
-        profile = Path(os.environ['QGIS_CUSTOM_CONFIG_PATH'])
-        if settings.is_relative_to(profile) and isinstance(
-            self.projection, QgsProjectionSelectionWidget
+        profile = Path(os.environ['QGIS_CUSTOM_CONFIG_PATH']).resolve()
+        if not (
+            settings.is_relative_to(profile)
+            and isinstance(self.button, QPushButton)
+            and isinstance(self.projection, QgsProjectionSelectionWidget)
         ):
-            Path('shown.txt').write_text(type(self.projection).__name__)
+            QgsApplication.exit(42)
+        self.close()
 """
 
 _FORM = """\
@@ -238,6 +262,7 @@ _FORM = """\
  <class>PreviewCheck</class>
  <widget class="PreviewCheck" name="PreviewCheck">
   <property name="windowTitle"><string>Projection preview</string></property>
+  <widget class="QPushButton" name="button"/>
   <widget class="QgsProjectionSelectionWidget" name="projection"/>
  </widget>
  <customwidgets>

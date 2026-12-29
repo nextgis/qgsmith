@@ -332,6 +332,17 @@ compile = false
 The build copies each form at its package-relative path. By default,
 `compile = true` generates Python modules.
 
+For PyQt5 generation set `compiler = "pyuic5"` in `tool.qgsmith.forms`.
+The compiler receives a temporary form with scoped Qt enum and flag values
+such as `Qt::Orientation::Horizontal` converted to `Qt::Horizontal`.
+The default `pyuic6` and runtime copies keep the original enum spelling.
+For runtime loading on PyQt5, add `fix-ui = true` to `tool.qgsmith.forms`.
+This opt-in setting adapts Qt enum and flag values in delivered `.ui` files,
+including those selected by `compile = false` overrides. Editable installs
+write these forms as generated files, so reinstall after editing the XML.
+The default is `false`, which preserves the exact bytes of runtime forms.
+Unlike the old `setup.py --fix-ui`, builds never rewrite the source form.
+
 Use `forms.overrides` to process selected forms differently. Only inputs
 listed in `files` are eligible. Patterns are relative to the project root.
 
