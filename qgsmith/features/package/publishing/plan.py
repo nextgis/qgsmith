@@ -52,6 +52,7 @@ def _target(
     options = {
         "github": {"repository", "tag", "title"},
         "gitlab": {"repository", "tag", "title"},
+        "forgejo": {"repository", "server", "tag", "title"},
         "repka": {"repository", "server", "package"},
         "qgis": set(),
     }
@@ -62,7 +63,8 @@ def _target(
     ):
         raise ValueError(f"Unknown provider or options for {name}")
     repo = config.get("repository", "")
-    tag = config.get("tag", "{version}").replace("{version}", artifact.version)
+    default_tag = "v{version}" if provider == "forgejo" else "{version}"
+    tag = config.get("tag", default_tag).replace("{version}", artifact.version)
     title = config.get("title", "v{version}").replace(
         "{version}", artifact.version
     )
@@ -104,9 +106,16 @@ def _target(
         if url.hostname == "github.com":
             repo = url.path.strip("/").removesuffix(".git")
     if not re.fullmatch(r"[\w][\w.-]*(/[\w][\w.-]*)+", repo) or (
-        provider == "github" and repo.count("/") != 1
+        provider in ("github", "forgejo") and repo.count("/") != 1
     ):
         raise ValueError(f"Invalid repository for {name}")
+    if provider == "forgejo":
+        server = config.get("server", "").rstrip("/").lower()
+        if not re.fullmatch(r"https://[a-z0-9][a-z0-9.-]*(?::\d+)?", server):
+            raise ValueError(f"Expected a Forgejo HTTPS server for {name}")
+        if title.startswith("-"):
+            raise ValueError("Invalid Forgejo title")
+        return Target(name, provider, repo, tag, title, server)
     if provider == "gitlab":
         host, _, path = repo.partition("/")
         if "." not in host:

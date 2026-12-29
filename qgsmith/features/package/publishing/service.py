@@ -13,6 +13,7 @@ from ..packager import PluginPackager
 from ..validation.check import Artifact, check, validate_identity
 from .errors import PublicationError
 from .forge import prepare_forge
+from .forgejo import Forgejo
 from .plan import Target
 from .policy import CHECKLIST, inspect_archive
 from .qgis import prepare_qgis
@@ -41,6 +42,8 @@ class PartialPublication(RuntimeError):
 def prepare_target(
     target: Target, artifact: Artifact, *, replace: bool = False
 ) -> Callable[[], None] | None:
+    if target.provider == "forgejo":
+        return Forgejo(target).prepare(artifact, replace=replace)
     if target.provider == "repka":
         return prepare_repka(target, artifact, replace=replace)
     if target.provider in ("github", "gitlab"):

@@ -10,6 +10,71 @@ from qgsmith.features.package.publishing.service import publish
 from qgsmith.features.package.validation.check import Artifact
 
 
+@pytest.mark.parametrize("version", ["1.0", "1.0rc1"])
+def test_forgejo_cli(tmp_path, artifact, monkeypatch, version):
+    from dataclasses import replace
+    from hashlib import sha256
+    from subprocess import CompletedProcess
+
+    from qgsmith.features.package.publishing import forgejo
+    from qgsmith.features.package.publishing.service import prepare_target
+
+    project = _project(tmp_path)
+    project.qgsmith_settings["publish"] = {
+        "home": {
+            "provider": "forgejo",
+            "server": "https://git.example.org",
+            "repository": "org/maps",
+        }
+    }
+    artifact = replace(
+        artifact, version=version, digest=sha256(b"zip").hexdigest()
+    )
+    (target,) = plan(project, artifact, ["home"], False)
+    created = []
+
+    def run(cmd, **kwargs):
+        assert cmd[:5] == ["fj", "--style", "minimal", "-H", "git.example.org"]
+        assert cmd[6:8] == ["-r", "org/maps"]
+        if cmd[5] == "tag":
+            assert cmd[8:] == ["view", f"v{version}"]
+            return CompletedProcess(cmd, 0, b"tag id")
+        if cmd[8] == "create":
+            created.append(cmd)
+        elif cmd[8] == "asset":
+            assert cmd[9:13] == [
+                "download",
+                f"v{version}",
+                "plugin.zip",
+                "--output",
+            ]
+            Path(cmd[-1]).write_bytes(b"zip")
+        elif not created:
+            error = (
+                b"Error: not found: missing"
+                if "--by-tag" in cmd
+                else b"Error: could not find release v1.0"
+            )
+            return CompletedProcess(cmd, 1, b"", error)
+        return CompletedProcess(cmd, 0, b"release")
+
+    monkeypatch.setattr(forgejo.shutil, "which", lambda _: "fj")
+    monkeypatch.setattr(forgejo.subprocess, "run", run)
+    upload = prepare_target(target, artifact)
+    assert not created
+    upload()
+    assert prepare_target(target, artifact) is None
+    (command,) = created
+    assert f"--body={artifact.notes}" in command
+    assert ("--prerelease" in command) == ("rc" in version)
+    assert command[9:12] == [f"v{version}", "--tag", f"v{version}"]
+    with pytest.raises(forgejo.PublicationError, match="Conflicting"):
+        prepare_target(target, replace(artifact, digest="other"))
+    with pytest.raises(forgejo.PublicationError, match="unsupported"):
+        prepare_target(target, replace(artifact, digest="other"), replace=True)
+    assert len(created) == 1
+
+
 @pytest.mark.parametrize(
     "status,match", [(200, True), (200, False), (403, False)]
 )

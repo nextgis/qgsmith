@@ -348,6 +348,31 @@ other pending changes and the Git filename suffix. A comment in `metadata.txt`
 identifies the base file and build mode so that publication can extract just
 the selected Markdown body from the ZIP even with ZIP comments disabled.
 
+### Forgejo releases
+
+Configure a target and sign in to the same host with Forgejo CLI (`fj`).
+Use a unique release title. Both `tag` and `title` default to `v{version}`.
+
+```toml
+[tool.qgsmith.publish.forgejo]
+provider = "forgejo"
+server = "https://git.nautilus.so"
+repository = "owner/maps"
+```
+
+```sh
+fj -H git.nautilus.so whoami
+qgsmith package publish dist/maps-1.2.3.zip --target forgejo --dry-run
+qgsmith package publish dist/maps-1.2.3.zip --target forgejo
+```
+
+Create the tag before publishing. qgsmith passes the release notes and ZIP
+to `fj release create`, marks prereleases by plugin version, and downloads
+the attachment to verify SHA-256. An identical ZIP is skipped. `fj` 0.7.0
+selects attachments by release title and has no atomic replacement command.
+Conflicting or missing attachments require manual review, even with
+`--replace`. If creation was interrupted, inspect the release before retrying.
+
 ### Development tools
 
 `tools setup` takes any combination of `vscode`, `pre-commit`, `ruff` and
