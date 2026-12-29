@@ -9,7 +9,6 @@ from xml.etree import ElementTree
 from qgsmith.features.forms.compiler import (
     compile_targets,
     form_targets,
-    forms_compile,
     read_form,
 )
 from qgsmith.features.i18n.catalogs.project import analyze
@@ -227,22 +226,29 @@ class ProjectCheck:
         forms = []
         with check.capture():
             forms = form_targets(project, output)
-            compile_enabled = forms_compile(project)
-            if compile_enabled and forms and resources is None:
-                check.skip("Resource references could not be fully verified")
             root = Path(project.package_name)
             for path, source in forms:
-                index.add(root / path, str(source), repeat=not compile_enabled)
-            if compile_enabled:
-                compile_targets(
-                    project,
-                    forms,
-                    analysis.forms if analysis.complete else None,
-                    resources=resources or [],
+                index.add(
+                    root / path, str(source), repeat=path.suffix == ".ui"
                 )
-            else:
-                for _, source in forms:
+        if check.failed:
+            return forms
+        for path, source in forms:
+            if path.suffix == ".ui":
+                with check.capture():
                     read_form(source)
+        compiled_forms = [item for item in forms if item[0].suffix == ".py"]
+        if not compiled_forms:
+            return forms
+        if resources is None:
+            check.skip("Resource references could not be fully verified")
+        with check.capture():
+            compile_targets(
+                project,
+                compiled_forms,
+                analysis.forms if analysis.complete else None,
+                resources=resources or [],
+            )
         return forms
 
     def _translations(

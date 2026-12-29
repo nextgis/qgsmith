@@ -45,10 +45,6 @@ def test_migrates_full_config_and_preserves_package_paths(tmp_path):
         "build": {
             "files": [
                 {
-                    "source": "src/MapInspector/dialogs/main.ui",
-                    "target": "dialogs/main.ui",
-                },
-                {
                     "source": "src/MapInspector/assets/logo.svg",
                     "target": "assets/logo.svg",
                 },
@@ -56,10 +52,18 @@ def test_migrates_full_config_and_preserves_package_paths(tmp_path):
                     "source": "src/MapInspector/assets/100%.txt",
                     "target": "assets/100%.txt",
                 },
+                {"source": "src/MapInspector/i18n/**/*", "target": "i18n"},
+                {"source": "src/MapInspector/docs/**/*", "target": "docs"},
             ],
         },
         "forms": {
-            "files": ["src/MapInspector/dialogs/options.ui"],
+            "files": [
+                "src/MapInspector/dialogs/main.ui",
+                "src/MapInspector/dialogs/options.ui",
+            ],
+            "overrides": {
+                "src/MapInspector/dialogs/main.ui": {"compile": False}
+            },
             "filename": "{stem}.py",
         },
         "resources": {
@@ -77,6 +81,13 @@ def test_migrates_full_config_and_preserves_package_paths(tmp_path):
         "exclude-files": [
             "src/MapInspector/assets/resources.py",
             "src/MapInspector/dialogs/options.py",
+            "src/MapInspector/i18n/**/*.pyc",
+            "src/MapInspector/i18n/**/*.pyc/**",
+            "src/MapInspector/i18n/es.qm",
+            "src/MapInspector/i18n/fr.qm",
+            "src/MapInspector/i18n/some/de.qm",
+            "src/MapInspector/docs/**/*.pyc",
+            "src/MapInspector/docs/**/*.pyc/**",
             "src/MapInspector/assets/debug.txt",
             "src/MapInspector/*.pyc",
         ],
@@ -84,7 +95,6 @@ def test_migrates_full_config_and_preserves_package_paths(tmp_path):
     for key in (
         "plugin_path",
         "python_files",
-        "extra_dirs",
         "[help]",
         "locales",
         "excluded_files",
@@ -117,11 +127,13 @@ def test_migrates_full_config_and_preserves_package_paths(tmp_path):
     mapping, _, forms, resources = PluginBuilder(project).component_targets()
     assert set(p.as_posix() for p in mapping) == {
         "MapInspector/__init__.py",
-        "MapInspector/dialogs/main.ui",
         "MapInspector/assets/logo.svg",
         "MapInspector/assets/100%.txt",
     }
-    assert [p.as_posix() for p, _ in forms] == ["dialogs/options.py"]
+    assert [p.as_posix() for p, _ in forms] == [
+        "dialogs/main.ui",
+        "dialogs/options.py",
+    ]
     assert [r.target.as_posix() for r in resources] == ["assets/resources.py"]
     domain = project_config(project).domains[""]
     assert [name for name, _ in domain.patterns] == settings["i18n"]["files"]
@@ -169,11 +181,19 @@ def test_exclusions_apply_to_generated_targets_and_catalog_outputs():
     assert settings["exclude-files"] == [
         "keep.py",
         "skip.py",
+        "i18n/**/skip.py",
+        "i18n/**/skip.py/**",
+        "i18n/**/keep.ui",
+        "i18n/**/keep.ui/**",
+        "i18n/**/de.qm",
+        "i18n/**/de.qm/**",
+        "i18n/fr.qm",
         "keep.ui",
         "de.qm",
     ]
     assert settings["build"]["files"] == [
         {"source": "icon.png", "target": "icon.png"},
+        {"source": "i18n/**/*", "target": "i18n"},
     ]
     assert settings["i18n"]["files"] == ["i18n/fr.ts"]
     assert any("skipped generation" in warning for warning in warnings)

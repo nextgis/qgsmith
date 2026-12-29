@@ -281,6 +281,118 @@ def test_preserve_named_domains(plugin):
     assert set(plan.document["tool"]["qgsmith"]["i18n"]) == {"domains"}
 
 
+@pytest.mark.parametrize("source", [".", "maps", "src/maps"])
+def test_pb_extend_existing_files_and_repeat(plugin, source):
+    folder = plugin / source
+    folder.mkdir(parents=True, exist_ok=True)
+    if folder != plugin:
+        for name in ("metadata.txt", "__init__.py"):
+            (plugin / name).rename(folder / name)
+    (plugin / "keep.txt").touch()
+    (folder / "asset.txt").touch()
+    (plugin / "pyproject.toml").write_text(
+        "[tool.qgsmith.build]\n"
+        'files = [{source="keep.txt", target="keep.txt"}] # user\n'
+    )
+    (plugin / "pb_tool.cfg").write_text(
+        "[plugin]\nname=maps\n[files]\nextras=asset.txt\n"
+    )
+    plan = ProjectMigration(plugin).prepare(Source.pb_tool)
+    assert not plan.cleanup_blocked, plan.warnings
+    plan.apply()
+    assert b"# user" in plan.data
+    assert ProjectMigration(plugin).prepare(Source.pb_tool).data == plan.data
+    result = runner.invoke(app, ["package", "build"])
+    assert result.exit_code == 0, result.output
+    with ZipFile(plugin / "dist/maps-1.2.3.zip") as archive:
+        assert {"maps/asset.txt", "maps/keep.txt"} <= set(archive.namelist())
+
+
+def test_pb_conflicting_resources_keep_original(plugin):
+    original = '[tool.qgsmith.resources]\nfiles=["old.qrc"]\n'
+    (plugin / "pyproject.toml").write_text(original)
+    (plugin / "pb_tool.cfg").write_text(
+        "[plugin]\nname=maps\n[files]\nresource_files=new.qrc\n"
+    )
+    result = migrate("--yes")
+    assert result.exit_code == 1 and "resources.filename" in result.output
+    assert (plugin / "pyproject.toml").read_text() == original
+
+
+def test_pb_ambiguous_layout_requires_explicit_source(plugin):
+    (plugin / "pb_tool.cfg").write_text("[plugin]\nname=maps\n")
+    (plugin / "maps").mkdir()
+    (plugin / "maps/metadata.txt").write_text(METADATA)
+    result = migrate("--yes")
+    assert result.exit_code == 1 and "--source" in result.output
+    assert migrate("--source", ".", "--yes").exit_code == 0
+
+
+def test_pb_preserves_existing_form_defaults(plugin):
+    (plugin / "pyproject.toml").write_text(
+        '[tool.qgsmith.forms]\nfiles=["existing.ui"]\n'
+    )
+    for name in ("existing.ui", "main.ui", "settings.ui"):
+        (plugin / name).write_text(
+            '<ui version="4.0"><class>Maps</class></ui>'
+        )
+    (plugin / "pb_tool.cfg").write_text(
+        "[plugin]\nname=maps\n[files]\nmain_dialog=main.ui\n"
+        "compiled_ui_files=settings.ui\n"
+    )
+    plan = ProjectMigration(plugin).prepare(Source.pb_tool)
+    forms = plan.document["tool"]["qgsmith"]["forms"]
+    assert "filename" not in forms and "compile" not in forms
+    assert forms["overrides"]["main.ui"] == {"compile": False}
+    assert forms["overrides"]["settings.ui"] == {"filename": "{stem}.py"}
+    plan.apply()
+    assert ProjectMigration(plugin).prepare(Source.pb_tool).data == plan.data
+
+
+@pytest.mark.parametrize("option", ["extra_dirs", "python_files"])
+def test_pb_missing_input_preserves_config(plugin, option):
+    cfg = plugin / "pb_tool.cfg"
+    cfg.write_text(f"[plugin]\nname=maps\n[files]\n{option}=missing\n")
+    result = migrate("--yes")
+    assert result.exit_code == 1 and option in result.output
+    assert cfg.exists() and not (plugin / "pyproject.toml").exists()
+
+
+def test_pb_runtime_ui_and_recursive_directory(plugin):
+    (plugin / "pb_tool.cfg").write_text(
+        "[plugin]\nname=maps\n[files]\nmain_dialog=assets/main.ui\n"
+        "extra_dirs=assets\nexcluded_files=*.tmp private\n"
+    )
+    assets = plugin / "assets"
+    (assets / "nested/private").mkdir(parents=True)
+    (assets / "main.ui").write_text(
+        '<ui version="4.0"><class>Maps</class></ui>'
+    )
+    for path in (
+        "nested/logo.svg",
+        "nested/private/item.txt",
+        "nested/file.tmp",
+        "code.py",
+    ):
+        (assets / path).touch()
+    result = migrate("--yes")
+    assert result.exit_code == 0, result.output
+    settings = tomlkit.parse((plugin / "pyproject.toml").read_text())["tool"][
+        "qgsmith"
+    ]
+    assert settings["forms"] == {"compile": False, "files": ["assets/main.ui"]}
+    result = runner.invoke(app, ["package", "build"])
+    assert result.exit_code == 0, result.output
+    with ZipFile(plugin / "dist/maps-1.2.3.zip") as archive:
+        assert sorted(
+            n for n in archive.namelist() if n.startswith("maps/assets/")
+        ) == [
+            "maps/assets/code.py",
+            "maps/assets/main.ui",
+            "maps/assets/nested/logo.svg",
+        ]
+
+
 def test_choose_pb_tool_and_keep_other_configuration(plugin, monkeypatch):
     (plugin / "pb_tool.cfg").write_text(
         "[plugin]\nname=maps\n[files]\nextras=asset.txt metadata.txt\n"

@@ -141,7 +141,7 @@ or component planning fails, cleanup is disabled. You can repeat migration
 after correcting the project.
 
 Compare the ZIP contents before releasing. qgsmith discovers Python modules
-recursively; pb_tool's Python allowlist, extra directories and Sphinx build
+recursively; pb_tool's Python allowlist and Sphinx build
 may need manual adjustments. Review the installed package name and catalog
 paths. CI publishing, Transifex, security exemptions and custom Qt commands
 are not imported.
@@ -330,6 +330,27 @@ compile = false
 
 The build copies each form at its package-relative path. By default,
 `compile = true` generates Python modules.
+
+Use `forms.overrides` to process selected forms differently. Only inputs
+listed in `files` are eligible. Patterns are relative to the project root.
+
+```toml
+[tool.qgsmith.forms]
+files = ["src/maps/**/*.ui"]
+filename = "ui_{stem}.py"
+output = "generated"
+
+[tool.qgsmith.forms.overrides]
+"src/maps/main.ui" = { compile = false }
+"src/maps/legacy/*.ui" = { filename = "{stem}.py" }
+"src/maps/editor/*.ui" = { output = "generated/editor" }
+```
+
+Here `main.ui` keeps its package-relative path. The Python filename and
+output directory apply to compiled forms. Rules can override `compile`,
+`filename` and `output`. Matching rules combine regardless of order;
+conflicting values for the same setting are an error. Unused patterns
+produce a warning.
 
 `forms list` and `resources list` show configured inputs, generated module
 paths and build status. Status compares the build receipt with fingerprints

@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 from qgsmith.cli.app import app
 from qgsmith.features.build.builder import BuildError, PluginBuilder
+from qgsmith.features.forms.compiler import form_targets
 from qgsmith.features.forms.generator import FormCode, generate, prepare
 from qgsmith.features.package.packager import PluginPackager
 from qgsmith.features.project.context import ProjectLocator
@@ -52,6 +53,47 @@ def project(tmp_path, monkeypatch):
 
 def run(*args):
     return CliRunner().invoke(app, list(args))
+
+
+def test_override_inheritance_and_order(project, caplog):
+    (project / "main.ui").touch()
+    (project / "other.ui").touch()
+    context = ProjectLocator().discover()
+    settings = context.qgsmith_settings["forms"]
+    settings.update(filename="ui_{stem}.py", output="generated")
+    rules = {
+        "src/demo/*.ui": {"output": "top"},
+        "src/demo/other.ui": {"filename": "{stem}_ui.py"},
+        "src/demo/shared/**/*.ui": {"compile": False},
+        "outside.ui": {"compile": False},
+    }
+    Path("outside.ui").touch()
+    for order in (rules, dict(reversed(rules.items()))):
+        settings["overrides"] = order
+        assert {p.as_posix() for p, _ in form_targets(context)} == {
+            "top/ui_main.py",
+            "top/other_ui.py",
+            "shared/dialogs/panel.ui",
+        }
+    assert "Unused forms.overrides rule: outside.ui" in caplog.text
+
+
+def test_overrides_switch_from_copy_and_reject_conflicts(project):
+    context = ProjectLocator().discover()
+    settings = context.qgsmith_settings["forms"]
+    settings["compile"] = False
+    settings["filename"] = "generated_{stem}.py"
+    settings["output"] = "compiled"
+    rules = {"src/demo/**/*.ui": {"compile": True}}
+    settings["overrides"] = rules
+    assert form_targets(context)[0][0] == Path("compiled/generated_panel.py")
+    settings["overrides"]["src/demo/shared/dialogs/panel.ui"] = {
+        "compile": False
+    }
+    with pytest.raises(
+        ValueError, match="Conflicting forms.overrides.compile"
+    ):
+        form_targets(context)
 
 
 def test_copy_mode_preserves_bytes_without_generation(project, monkeypatch):

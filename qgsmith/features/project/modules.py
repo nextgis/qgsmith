@@ -18,10 +18,13 @@ class ModuleLayout:
         default: str,
         *,
         suffix: str = ".py",
+        settings: dict | None = None,
     ):
         self.project = project
         self.section = section
-        self.settings = project.settings(section)
+        self.settings = (
+            project.settings(section) if settings is None else settings
+        )
         self.suffix = suffix
         obsolete = self.settings.keys() & {
             "ui-files",

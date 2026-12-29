@@ -14,7 +14,6 @@ from qgsmith.features.forms.compiler import (
     compile_targets,
     form_compiler,
     form_targets,
-    forms_compile,
     read_form,
     runtime_directory,
 )
@@ -121,11 +120,11 @@ class PluginBuilder:
         self.check_entrypoint(mapping)
         metadata_path = root / "metadata.txt"
         inputs = self.component_inputs(mapping, forms, resources)
-        compile_enabled = forms_compile(self._project)
-        if generation is not None and compile_enabled:
+        compiled_forms = [item for item in forms if item[0].suffix == ".py"]
+        if generation is not None:
             runtime_inputs = {
                 form: self.form_runtime(form) | self.form_references(form)
-                for _, form in forms
+                for _, form in compiled_forms
             }
             inputs.update(
                 path for paths in runtime_inputs.values() for path in paths
@@ -134,17 +133,18 @@ class PluginBuilder:
             runtime_inputs = {}
         if check_inputs is not None:
             check_inputs(frozenset(inputs))
-        if not compile_enabled:
-            for path, form in forms:
+        for path, form in forms:
+            if path.suffix == ".ui":
                 read_form(form)
                 mapping[root / path] = form
-            forms = []
         delivery = analyze_delivery(self._project, output=output)
         inputs.update(delivery.analysis.inputs)
         if check_inputs is not None:
             check_inputs(frozenset(inputs))
         if generation is not None:
-            targets = mapping.keys() | {root / path for path, _ in forms}
+            targets = mapping.keys() | {
+                root / path for path, _ in compiled_forms
+            }
             targets.update(root / resource.target for resource in resources)
             targets.add(metadata_path)
             generation.check_targets(targets, inputs)
@@ -160,16 +160,12 @@ class PluginBuilder:
         metadata = self._metadata.render(
             self._project, delivery.localized_metadata, strict=strict
         )
-        modules = (
-            self.compile_forms(
-                forms,
-                resources,
-                delivery.analysis.forms,
-                generation,
-                runtime_inputs,
-            )
-            if compile_enabled
-            else {}
+        modules = self.compile_forms(
+            compiled_forms,
+            resources,
+            delivery.analysis.forms,
+            generation,
+            runtime_inputs,
         )
         modules.update(
             {
@@ -196,16 +192,18 @@ class PluginBuilder:
         list[tuple[Path, Path]],
         list[Collection],
     ]:
-        """Plan forms and resources in the same namespace as plugin files."""
+        """Plan Qt components in the same namespace as plugin files.
+
+        Form targets end in ``.py`` for compilation or ``.ui`` for copying.
+        """
         root = Path(self._project.package_name)
         mapping, index = self.source_targets(output)
         forms = form_targets(self._project, output)
         resources = collections(self._project)
         if output is not None:
             self.check_resource_inputs(output / root, resources)
-        compile_enabled = forms_compile(self._project)
         for path, form in forms:
-            index.add(root / path, str(form), repeat=not compile_enabled)
+            index.add(root / path, str(form), repeat=path.suffix == ".ui")
         for resource in resources:
             index.add(root / resource.target, resource.origin)
         index.add(root / "metadata.txt", "generated QGIS metadata")
@@ -288,6 +286,9 @@ class PluginBuilder:
         generation: Generation | None,
         runtime_inputs: dict[Path, set[Path]],
     ) -> dict[Path, str]:
+        """Generate Python for the compiled subset of the planned forms."""
+        if not forms:
+            return {}
         if generation is None:
             return compile_targets(
                 self._project, forms, extracted, resources=resources
@@ -417,31 +418,31 @@ class PluginBuilder:
         )
 
     def verify_translations(self, root: Path) -> None:
+        """Verify shipped translations and the compiled or copied forms."""
         delivery, expected = self.translations(release=True)
         collections_in_project = collections(self._project)
         targets = form_targets(self._project)
-        if forms_compile(self._project):
-            forms = compile_targets(
-                self._project,
-                targets,
-                delivery.analysis.forms,
-                resources=collections_in_project,
-            )
-            for path, code in forms.items():
-                target = root / path
-                if not target.is_file() or target.read_text("utf-8") != code:
-                    raise ValueError(f"Missing or outdated form: {path}")
-            form_paths = forms.keys()
-        else:
-            package = Path(self._project.name)
-            copied = {package / path: form for path, form in targets}
-            for path, form in copied.items():
-                target = root / path
-                if not target.is_file() or target.read_bytes() != read_form(
-                    form
-                ):
-                    raise ValueError(f"Missing or outdated form: {path}")
-            form_paths = copied.keys()
+        compiled_forms = [item for item in targets if item[0].suffix == ".py"]
+        forms = self.compile_forms(
+            compiled_forms,
+            collections_in_project,
+            delivery.analysis.forms,
+            None,
+            {},
+        )
+        package = Path(self._project.package_name)
+        for path, form in targets:
+            relative = package / path
+            target = root / relative
+            if not target.is_file():
+                raise ValueError(f"Missing or outdated form: {relative}")
+            if path.suffix == ".ui":
+                matches = target.read_bytes() == read_form(form)
+            else:
+                matches = target.read_text("utf-8") == forms[relative]
+            if not matches:
+                raise ValueError(f"Missing or outdated form: {relative}")
+        form_paths = {package / path for path, _ in targets}
         plugin = root / self._project.name
         manifest = plugin / "i18n/catalogs.json"
         if (

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,9 @@ import pytest
 from qgsmith.features.build.builder import BuildError, PluginBuilder
 from qgsmith.features.build.metadata import MetadataRenderer
 from qgsmith.features.build.output import BuildDirectory
+from qgsmith.features.build.project_checks import ProjectCheck
+from qgsmith.features.build.publication import BuildPublication
+from qgsmith.features.build.staging import ComponentBuild, stage_forms
 from qgsmith.features.project.context import ProjectContext
 from qgsmith.features.project.metadata import MetadataError
 
@@ -345,6 +349,151 @@ def test_build_collision_reports_both_sources_and_preserves_output(tmp_path):
     assert all(origin in message for origin in forms)
     assert (output / "metadata.txt").read_bytes() == before
     assert not (output / "generated").exists()
+
+
+@pytest.fixture
+def mixed_forms(tmp_path, monkeypatch):
+    project = _project(tmp_path)
+    project.qgsmith_settings["forms"] = {
+        "files": ["src/my_plugin/panels/*.ui"],
+        "overrides": {"src/my_plugin/panels/foo.ui": {"compile": False}},
+    }
+    project.qgsmith_settings["i18n"] = {"exclude": ["**/foo.ui"]}
+    panels = project.source_root / "panels"
+    panels.mkdir()
+    copied = panels / "foo.ui"
+    copied.write_bytes(
+        b'<ui version="4.0">\r\n<class>Copy</class><resources>'
+        b'<include location="missing.qrc"/></resources></ui>\r\n'
+    )
+    compiled = panels / "bar.ui"
+    compiled.write_bytes(b'<ui version="4.0"><class>Compile</class></ui>')
+    calls = []
+
+    def generate(data, tool):
+        assert tool == "pyuic6"
+        assert b"<class>Compile</class>" in data
+        calls.append(data)
+        return "from PyQt6 import QtCore\ndef retranslateUi(): pass\n"
+
+    monkeypatch.setattr("qgsmith.features.forms.compiler.generate", generate)
+    tool = tmp_path / "pyuic6"
+    tool.write_bytes(b"mock tool identity")
+    which = shutil.which
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name: str(tool) if name == "pyuic6" else which(name),
+    )
+    return project, copied, compiled, calls
+
+
+def test_build_and_verify_mixed_forms(mixed_forms):
+    project, copied, compiled, calls = mixed_forms
+    directory = BuildDirectory(project)
+    copy_target = Path("my-plugin/panels/foo.ui")
+    compiled_target = Path("my-plugin/panels/ui_bar.py")
+    result, output = directory.build()
+
+    assert result.mapping[copy_target] == copied
+    assert compiled_target in result.resources
+    assert (output / copy_target).read_bytes() == copied.read_bytes()
+    assert not (output / "my-plugin/panels/ui_foo.py").exists()
+    assert not (output / "my-plugin/panels/bar.ui").exists()
+    assert calls == [compiled.read_bytes()]
+
+    copied.write_bytes(copied.read_bytes() + b"\r\n")
+    directory.build()
+    assert calls == [compiled.read_bytes()]
+    assert (output / copy_target).read_bytes() == copied.read_bytes()
+
+    builder = PluginBuilder(project)
+    builder.verify_translations(output)
+    for relative in (copy_target, compiled_target):
+        target = output / relative
+        original = target.read_bytes()
+        target.write_bytes(b"outdated")
+        with pytest.raises(
+            ValueError, match=f"Missing or outdated form: {relative}"
+        ):
+            builder.verify_translations(output)
+        target.write_bytes(original)
+
+
+def test_check_stage_and_list_mixed_forms(mixed_forms):
+    project, copied, compiled, calls = mixed_forms
+    components = ComponentBuild(project)
+    copy_target = Path("build/my-plugin/panels/foo.ui")
+    compiled_target = Path("build/my-plugin/panels/ui_bar.py")
+
+    check = next(
+        item for item in ProjectCheck(project).run() if item.name == "forms"
+    )
+    assert check.status == "passed", check.findings
+    assert calls == [compiled.read_bytes()]
+    copied_original = copied.read_bytes()
+    copied.write_bytes(b'<ui version="4.0"/>')
+    check = next(
+        item for item in ProjectCheck(project).run() if item.name == "forms"
+    )
+    assert check.failed
+    assert any("foo.ui" in finding.reason for finding in check.findings)
+    assert calls == [compiled.read_bytes()] * 2
+    copied.write_bytes(copied_original)
+    calls.clear()
+
+    assert set(components.run("forms")) == {copy_target, compiled_target}
+    assert calls == [compiled.read_bytes()]
+    assert not (project.root / "build").exists()
+    calls.clear()
+
+    assert stage_forms(project, [copied]) == [copy_target]
+    assert (project.root / copy_target).read_bytes() == copied_original
+    assert calls == []
+    assert {
+        row["target"]: row["status"] for row in components.inventory("forms")
+    } == {
+        str(copy_target): "current",
+        str(compiled_target): "missing",
+    }
+
+    assert set(stage_forms(project)) == {copy_target, compiled_target}
+    assert calls == [compiled.read_bytes()]
+    assert set(stage_forms(project)) == {copy_target, compiled_target}
+    assert calls == [compiled.read_bytes()]
+
+    copied.write_bytes(copied_original + b"\r\n")
+    assert {
+        row["target"]: row["status"] for row in components.inventory("forms")
+    } == {
+        str(copy_target): "outdated",
+        str(compiled_target): "current",
+    }
+    BuildDirectory(project).build()
+    assert calls == [compiled.read_bytes()]
+    assert (project.root / copy_target).read_bytes() == copied.read_bytes()
+
+
+def test_publication_clears_previous_generator_key_for_copied_payload(
+    tmp_path,
+):
+    project = _project(tmp_path)
+    publication = BuildPublication(project, tmp_path / "build")
+    copied = Path("my-plugin/first.ui")
+    untouched = Path("my-plugin/second.py")
+    key = "a" * 64
+    data = b"unchanged bytes"
+
+    with publication.locked():
+        publication.publish(
+            {copied: data, untouched: data},
+            fingerprints={copied: key, untouched: key},
+        )
+        publication.publish({copied: data})
+
+    assert publication.target_status(copied, key) == "outdated"
+    assert publication.target_status(copied, None, expected=data) == "current"
+    assert publication.target_status(untouched, key) == "current"
 
 
 def test_build_reports_missing_lrelease(tmp_path: Path, monkeypatch) -> None:

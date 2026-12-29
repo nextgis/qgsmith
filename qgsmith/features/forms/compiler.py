@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 import keyword
+import logging
+from fnmatch import fnmatchcase
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -9,6 +11,7 @@ from qgsmith.features.i18n.setup import FILES, RECEIPT, RuntimeReceipt
 from qgsmith.features.i18n.xml import DesignerForm
 from qgsmith.features.project.context import ProjectContext
 from qgsmith.features.project.modules import ModuleLayout
+from qgsmith.features.project.paths import relative_path
 from qgsmith.features.project.targets import TargetIndex
 from qgsmith.features.resources.compiler import Collection, collections
 
@@ -89,24 +92,113 @@ def compile_form(
         raise ValueError(f"{form}: {error}") from error
 
 
-def forms_compile(project: ProjectContext) -> bool:
-    """Return whether configured forms generate Python instead of copying."""
-    compile_enabled = project.settings("forms").get("compile", True)
-    if not isinstance(compile_enabled, bool):
-        raise ValueError("forms.compile must be a boolean")
-    return compile_enabled
+class FormRules:
+    """Resolve project-relative overrides only for declared Designer inputs."""
+
+    def __init__(self, project: ProjectContext):
+        self.project = project
+        self.settings = project.settings("forms")
+        self.compile = self.settings.get("compile", True)
+        if not isinstance(self.compile, bool):
+            raise ValueError("forms.compile must be a boolean")
+        self.layout = self._layout({})
+
+    def _layout(self, options: dict) -> ModuleLayout:
+        compile_ui = options.get("compile", self.compile)
+        if not isinstance(compile_ui, bool):
+            raise ValueError("forms.overrides.compile must be a boolean")
+        settings = self.settings.copy()
+        copy_template = str(settings.get("filename", "")).endswith(".ui")
+        if (
+            not compile_ui
+            and self.settings.get("overrides")
+            and not copy_template
+        ):
+            settings.pop("output", None)
+            settings.pop("filename", None)
+            options = {"compile": False}
+        elif compile_ui and not self.compile and copy_template:
+            settings.pop("filename", None)
+            settings.pop("output", None)
+        settings.update(options)
+        if compile_ui:
+            return ModuleLayout(
+                self.project, "forms", "ui_{stem}.py", settings=settings
+            )
+        return ModuleLayout(
+            self.project, "forms", "{stem}.ui", suffix=".ui", settings=settings
+        )
+
+    def targets(
+        self, inputs: list[Path], *, warn: bool
+    ) -> list[tuple[Path, Path]]:
+        overrides = self.settings.get("overrides", {})
+        if not isinstance(overrides, dict):
+            raise ValueError("forms.overrides must be a table")
+        rules = {}
+        for pattern, options in sorted(overrides.items()):
+            matched = self._matching(inputs, pattern, options)
+            if not matched and warn:
+                logging.getLogger(__name__).warning(
+                    "Unused forms.overrides rule: %s", pattern
+                )
+            for form in sorted(matched):
+                self._merge(rules.setdefault(form, {}), pattern, options, form)
+        result = []
+        for form in inputs:
+            options = {k: v for k, (v, _) in rules.get(form, {}).items()}
+            layout = self._layout(options) if options else self.layout
+            result.append((layout.target(form.stem, form), form))
+        return result
+
+    def _matching(
+        self, inputs: list[Path], pattern: str, options: dict
+    ) -> list[Path]:
+        allowed = {"compile", "filename", "output"}
+        if not isinstance(options, dict) or options.keys() - allowed:
+            raise ValueError(f"Invalid forms.overrides rule: {pattern}")
+        mask = relative_path(pattern, "forms.overrides").parts
+        if not mask or any("**" in p and p != "**" for p in mask):
+            raise ValueError(f"Invalid forms.overrides pattern: {pattern}")
+        return [
+            form
+            for form in inputs
+            if self._matches(form.relative_to(self.project.root).parts, mask)
+        ]
+
+    @staticmethod
+    def _matches(parts: tuple[str, ...], mask: tuple[str, ...]) -> bool:
+        """Match path segments without walking undeclared directories."""
+        positions = {0}
+        for token in mask:
+            if not positions:
+                return False
+            if token == "**":
+                positions = set(range(min(positions), len(parts) + 1))
+            else:
+                positions = {
+                    i + 1
+                    for i in positions
+                    if i < len(parts) and fnmatchcase(parts[i], token)
+                }
+        return len(parts) in positions
+
+    @staticmethod
+    def _merge(rule: dict, pattern: str, options: dict, form: Path) -> None:
+        for key, value in options.items():
+            previous, origin = rule.setdefault(key, (value, pattern))
+            if previous != value or type(previous) is not type(value):
+                raise ValueError(
+                    f"Conflicting forms.overrides.{key} for {form}: "
+                    f"{origin} and {pattern}"
+                )
 
 
 def form_targets(
-    project: ProjectContext, output: Path | None = None
+    project: ProjectContext, output: Path | None = None, *, warn: bool = True
 ) -> list[tuple[Path, Path]]:
     """Return package-relative targets and configured Designer inputs."""
-    compile_enabled = forms_compile(project)
-    layout = (
-        ModuleLayout(project, "forms", "ui_{stem}.py")
-        if compile_enabled
-        else ModuleLayout(project, "forms", "{stem}.ui", suffix=".ui")
-    )
+    rules = FormRules(project)
     package = output / project.package_name if output is not None else None
 
     def ignored(path: Path) -> bool:
@@ -119,15 +211,15 @@ def form_targets(
             )
         )
 
-    return [
-        (layout.target(form.stem, form), form)
-        for form in layout.inputs(
+    return rules.targets(
+        rules.layout.inputs(
             ".ui",
             "form",
             ignored=ignored,
-            allow_empty_globs=not compile_enabled,
-        )
-    ]
+            allow_empty_globs=not rules.compile,
+        ),
+        warn=warn,
+    )
 
 
 def read_form(form: Path) -> bytes:
@@ -145,17 +237,17 @@ def compile_forms(
     project: ProjectContext, extracted: set[str] | None = None
 ) -> dict[Path, str]:
     """Check configured targets and return Python output when enabled."""
-    compile_enabled = forms_compile(project)
     targets = form_targets(project)
     target_index = TargetIndex()
     for path, form in targets:
         source = project.source_root / path
-        if compile_enabled and (source.exists() or source.is_symlink()):
+        if path.suffix == ".ui":
+            read_form(form)
+        elif source.exists() or source.is_symlink():
             target_index.add(path, str(source))
         target_index.add(path, str(form))
-    if not compile_enabled:
-        for _, form in targets:
-            read_form(form)
+    targets = [item for item in targets if item[0].suffix == ".py"]
+    if not targets:
         return {}
     resources = collections(project) if targets else []
     for resource in resources:

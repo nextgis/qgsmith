@@ -10,7 +10,7 @@ from tomlkit.exceptions import TOMLKitError
 
 from qgsmith.features.build._asset_globs import AssetGlobs
 from qgsmith.features.build.builder import PluginBuilder
-from qgsmith.features.forms.compiler import forms_compile, runtime_directory
+from qgsmith.features.forms.compiler import form_targets, runtime_directory
 from qgsmith.features.i18n.config import project_config
 from qgsmith.features.i18n.setup import FILES, RECEIPT
 from qgsmith.features.resources.compiler import qrc_watch_paths
@@ -180,12 +180,18 @@ class WatchInputs:
     def _form_paths(self) -> Iterator[Path]:
         project = self._project
         try:
-            compile_enabled = forms_compile(project)
-        except ValueError:
-            compile_enabled = False  # Build reports invalid settings.
+            compiled = {
+                form
+                for target, form in form_targets(
+                    project, self._output, warn=False
+                )
+                if target.suffix == ".py"
+            }
+        except (ValueError, OSError):
+            compiled = set()  # Build reports invalid settings.
         for path in self._patterns(project.qgsmith_settings.get("forms")):
             yield path
-            if compile_enabled and path.is_file() and path.suffix == ".ui":
+            if path in compiled:
                 yield from self._form_dependencies(path)
 
     def _asset_paths(self) -> Iterator[Path]:

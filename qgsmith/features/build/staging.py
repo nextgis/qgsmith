@@ -6,11 +6,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from qgsmith.features.forms.compiler import (
-    compile_targets,
-    forms_compile,
-    read_form,
-)
+from qgsmith.features.forms.compiler import read_form
 from qgsmith.features.i18n.catalogs.project import analyze
 from qgsmith.features.i18n.compilation.compiler import (
     Artifact,
@@ -61,6 +57,8 @@ class ComponentBuild:
         selected_forms, selected_resources = self._select(
             component, forms, resources, selected
         )
+        if component != "forms":
+            selected_forms = []
         publication = BuildPublication(project, root)
         targets = (
             [name / path for path, _ in selected_forms]
@@ -69,14 +67,16 @@ class ComponentBuild:
         )
         if not targets:
             return []
-        copy_forms = component == "forms" and not forms_compile(project)
+        compiled_forms = [
+            item for item in selected_forms if item[0].suffix == ".py"
+        ]
         extracted = set()
         runtime = {}
-        if component == "forms" and not copy_forms:
+        if compiled_forms:
             extracted, translation_inputs = self._form_analysis(root)
             inputs.update(translation_inputs)
             if write:
-                runtime = self._form_inputs(builder, selected_forms)
+                runtime = self._form_inputs(builder, compiled_forms)
                 inputs.update(
                     path for paths in runtime.values() for path in paths
                 )
@@ -84,32 +84,31 @@ class ComponentBuild:
         reuse = write and publication.has_state()
         generation = (
             Generation(project, publication, reuse=reuse)
-            if write and not copy_forms
+            if write and (component != "forms" or compiled_forms)
             else None
         )
         with publication.locked() if reuse else nullcontext():
             publication.check_targets(targets, inputs)
             if generation is not None:
                 generation.check_targets(set(targets), inputs)
-            if copy_forms:
-                payload = {
-                    name / path: read_form(source)
-                    for path, source in selected_forms
-                }
-            else:
-                modules = self._compile(
-                    builder,
-                    component,
-                    selected_forms,
-                    resources,
-                    selected_resources,
-                    extracted,
-                    runtime,
-                    generation,
-                )
-                payload = {
-                    path: code.encode() for path, code in modules.items()
-                }
+            payload = {
+                name / path: read_form(source)
+                for path, source in selected_forms
+                if path.suffix == ".ui"
+            }
+            modules = self._compile(
+                builder,
+                component,
+                compiled_forms,
+                resources,
+                selected_resources,
+                extracted,
+                runtime,
+                generation,
+            )
+            payload.update(
+                (path, code.encode()) for path, code in modules.items()
+            )
             if write:
                 with nullcontext() if reuse else publication.locked():
                     if generation is not None:
@@ -121,7 +120,7 @@ class ComponentBuild:
                             generation.fingerprints if generation else None
                         ),
                     )
-        return [(root / path).relative_to(project.root) for path in payload]
+        return [(root / path).relative_to(project.root) for path in targets]
 
     def _compile(
         self,
@@ -135,10 +134,6 @@ class ComponentBuild:
         generation: Generation | None,
     ) -> dict[Path, str]:
         if component == "forms":
-            if generation is None:
-                return compile_targets(
-                    self.project, forms, extracted, resources=resources
-                )
             return builder.compile_forms(
                 forms, resources, extracted, generation, runtime
             )
@@ -178,32 +173,27 @@ class ComponentBuild:
         )
         publication = BuildPublication(project, root)
         generation = Generation(project, publication, reuse=False)
-        if component == "forms":
-            if not forms:
-                return []
-            if not forms_compile(project):
-                return [
-                    self._copied_form_row(path, form, publication)
-                    for path, form in forms
-                ]
-            extracted, _ = self._form_analysis(root)
-            runtime = self._form_inputs(builder, forms)
+        if component != "forms":
             return [
-                self._row(
-                    path,
-                    form.relative_to(project.root).as_posix(),
-                    builder.form_fingerprint(
-                        form, resources, extracted, runtime[form]
-                    ),
-                    publication,
-                    generation,
-                )
-                for path, form in forms
+                self._resource_row(item, builder, publication, generation)
+                for item in display_resources
             ]
-        return [
-            self._resource_row(item, builder, publication, generation)
-            for item in display_resources
-        ]
+        compiled_forms = [item for item in forms if item[0].suffix == ".py"]
+        extracted = self._form_analysis(root)[0] if compiled_forms else set()
+        runtime = self._form_inputs(builder, compiled_forms)
+        rows = []
+        for path, form in forms:
+            if path.suffix == ".ui":
+                rows.append(self._copied_form_row(path, form, publication))
+                continue
+            source = form.relative_to(project.root).as_posix()
+            fingerprint = builder.form_fingerprint(
+                form, resources, extracted, runtime[form]
+            )
+            rows.append(
+                self._row(path, source, fingerprint, publication, generation)
+            )
+        return rows
 
     @staticmethod
     def _select(

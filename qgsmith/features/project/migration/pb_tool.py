@@ -42,11 +42,14 @@ def package_name(text: str) -> str | None:
         return None
 
 
-def parse_pb_tool(text: str, source: str) -> tuple[dict, list[str]]:
-    """Convert config text without inspecting or writing project files.
+def parse_pb_tool(
+    text: str, source: str, *, root: Path | None = None
+) -> tuple[dict, list[str]]:
+    """Convert config text and optionally verify declared source paths.
 
     :param text: Contents of pb_tool.cfg as decoded text.
     :param source: POSIX path to the package from the project root, or '.'.
+    :param root: Project root for checking inputs during migration.
     :return: Nested project and tool.qgsmith dicts and migration warnings.
         The caller sets build.source and supplies metadata from metadata.txt.
     :raises ValueError: If the config is invalid or contains unsafe paths.
@@ -56,6 +59,8 @@ def parse_pb_tool(text: str, source: str) -> tuple[dict, list[str]]:
         name = _package_name(config)
         migration = _Migration(config, output_path(source, "package source"))
         settings = migration.settings()
+        if root is not None:
+            migration.check_inputs(root)
     except Error as error:
         raise ValueError(f"Invalid pb_tool.cfg: {error}") from error
     tables = {"project": {"name": name}, "tool": {"qgsmith": settings}}
@@ -95,6 +100,25 @@ class _Migration:
             for pattern in self.exclusions
         ]
 
+    def check_inputs(self, root: Path) -> None:
+        folder = root / self.source
+        for _, path in self._paths("extra_dirs"):
+            directory = folder / path
+            if directory.resolve() != directory or not directory.is_dir():
+                raise ValueError(
+                    f"Invalid [files].extra_dirs directory: {path}"
+                )
+        generated = {
+            path.with_suffix(".py")
+            for option in ("compiled_ui_files", "resource_files")
+            for _, path in self._paths(option)
+        }
+        for value, path in self._paths("python_files"):
+            if self._excluded(value) or path in generated:
+                continue
+            if not (folder / path).is_file():
+                raise ValueError(f"Missing [files].python_files input: {path}")
+
     def settings(self) -> dict:
         settings: dict = {}
         targets = TargetIndex()
@@ -124,9 +148,47 @@ class _Migration:
             )
 
         build_files = self._build_files(generated, catalogs)
+        dialogs = {
+            path
+            for value, path in self._paths("main_dialog")
+            if path.suffix == ".ui" and not self._excluded(value)
+        }
+        if dialogs:
+            copied = [self._pattern(path) for path in sorted(dialogs)]
+            if "forms" in settings:
+                forms = settings["forms"]
+                if set(copied).intersection(forms["files"]):
+                    raise ValueError(
+                        "Same UI in main_dialog and compiled_ui_files"
+                    )
+                forms["files"] = copied + forms["files"]
+                forms["overrides"] = {p: {"compile": False} for p in copied}
+            else:
+                settings["forms"] = {"files": copied, "compile": False}
+            build_files = [
+                item
+                for item in build_files
+                if Path(item["target"]) not in dialogs
+            ]
+        directories = list(
+            dict.fromkeys(path for _, path in self._paths("extra_dirs"))
+        )
+        for directory in directories:
+            path = (self.source / directory).as_posix()
+            if escape(path) != path:
+                raise ValueError(
+                    f"Glob characters in [files].extra_dirs: {path}"
+                )
+            build_files.append(
+                {"source": path + "/**/*", "target": directory.as_posix()}
+            )
         if build_files:
             settings["build"] = {"files": build_files}
         exclusions = [self._pattern(path) for path in sorted(generated)]
+        owned = {path.with_suffix(".qm") for path in catalogs}
+        owned.update(dialogs)
+        for directory in directories:
+            exclusions.extend(self._directory_exclusions(directory, owned))
         if self.exclusions:
             exclusions.extend(
                 self._pattern(path, literal=False)
@@ -144,6 +206,24 @@ class _Migration:
 
         self._warn_unsupported()
         return settings
+
+    def _directory_exclusions(
+        self, directory: Path, owned: set[Path]
+    ) -> list[str]:
+        # copytree applies ignore patterns to basenames at every depth.
+        prefix = self._pattern(directory) + "/**/"
+        patterns = []
+        for path in self.exclusion_paths:
+            if len(path.parts) == 1:
+                patterns.extend(
+                    [prefix + path.name, prefix + path.name + "/**"]
+                )
+        patterns.extend(
+            self._pattern(p)
+            for p in sorted(owned)
+            if p.is_relative_to(directory)
+        )
+        return patterns
 
     def _values(self, option: str) -> list[str]:
         return self.config.get("files", option, fallback="").split()
@@ -210,7 +290,7 @@ class _Migration:
             catalog = Path("i18n") / path.with_suffix(".ts")
             reject_python_cache(catalog)
             qm = catalog.with_suffix(".qm")
-            if self._excluded(qm.name):
+            if self._excluded(qm.name) or self._excluded(qm.as_posix()):
                 self.warnings.append(
                     f"[files].locales: skipped {catalog.as_posix()} because "
                     f"its {qm.suffix} output is excluded from delivery."
@@ -251,14 +331,6 @@ class _Migration:
             self.warnings.append(
                 "[plugin].plugin_path was not migrated; select a QGIS profile "
                 "with qgsmith project setup."
-            )
-        dirs = self._paths("extra_dirs")
-        if dirs:
-            self.warnings.append(
-                "[files].extra_dirs cannot be copied recursively by "
-                "build.files; enumerate needed data files: "
-                + ", ".join(path.as_posix() for _, path in dirs)
-                + "."
             )
         help_paths = [
             self.config.get("help", option, fallback="").strip()

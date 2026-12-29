@@ -88,6 +88,23 @@ class MigrationPlan:
         """Keep existing values, including arrays and dynamic fields."""
         self._merge(self.document, fields, self.additions, "")
 
+    def append_entries(
+        self, section: str | None, key: str, values: list
+    ) -> None:
+        """Record just the new entries in the preview of a list extension."""
+        dest = self.document["tool"]["qgsmith"]
+        if section:
+            dest = dest[section]
+        entries = [item for item in values if item not in dest[key]]
+        if entries:
+            dest[key].extend(entries)
+            changes = self.additions.setdefault("tool", {}).setdefault(
+                "qgsmith", {}
+            )
+            if section:
+                changes = changes.setdefault(section, {})
+            changes[key] = entries
+
     def _merge(
         self, dest: MutableMapping, fields: dict, changes: dict, prefix: str
     ) -> None:
@@ -249,7 +266,9 @@ class ProjectMigration:
             config = self._nextgis(plan, Path(relative))
         if source == Source.pb_tool:
             config, warnings = parse_pb_tool(
-                self.files["pb_tool.cfg"].decode("utf-8-sig"), relative
+                self.files["pb_tool.cfg"].decode("utf-8-sig"),
+                relative,
+                root=self.root,
             )
             plan.warnings.extend(warnings)
             imported = config["tool"]["qgsmith"]
@@ -304,8 +323,14 @@ class ProjectMigration:
                     if key.lower() not in known
                 }
             }
+            self._merge_pb_lists(plan, imported)
         before = len(plan.warnings)
         plan.merge(config)
+        if source == Source.pb_tool and len(plan.warnings) > before:
+            plan.warnings.append(
+                "Cleanup unavailable: resolve conflicting pb_tool settings."
+            )
+            plan.cleanup_blocked = True
         if source == Source.nextgis and len(plan.warnings) > before:
             raise ValueError(
                 "Conflicting NextGIS settings: "
@@ -313,6 +338,30 @@ class ProjectMigration:
             )
         self._validate(plan, folder, package_name_value, source)
         return plan
+
+    @staticmethod
+    def _merge_pb_lists(plan: MigrationPlan, imported: dict) -> None:
+        """Append missing entries without replacing the user's arrays."""
+        current = plan.document["tool"]["qgsmith"]
+        forms = _section(current, "forms")
+        if forms.get("files") and "forms" in imported:
+            _preserve_form_defaults(forms, imported["forms"])
+        resources = _section(current, "resources")
+        if resources.get("files") and "resources" in imported:
+            if (
+                resources.get("filename", "{stem}_rc.py")
+                != imported["resources"]["filename"]
+            ):
+                raise ValueError(
+                    "Existing resources.filename conflicts with pb_tool; "
+                    "review generated module names before migration"
+                )
+        for section in ("build", "forms", "resources", "i18n", None):
+            dest = _section(current, section) if section else current
+            values = imported.get(section, {}) if section else imported
+            key = "files" if section else "exclude-files"
+            if isinstance(dest.get(key), list) and key in values:
+                plan.append_entries(section, key, values.pop(key))
 
     def _nextgis(self, plan: MigrationPlan, source: Path) -> dict:
         legacy = NextgisSetup(_section(plan.document, "tool"))
@@ -404,9 +453,13 @@ class ProjectMigration:
         candidates = [self.root]
         if name:
             candidates.extend((self.root / name, self.root / "src" / name))
-        for folder in candidates:
-            if (folder / "metadata.txt").is_file():
-                return folder
+        matches = [p for p in candidates if (p / "metadata.txt").is_file()]
+        if len(matches) > 1:
+            raise ValueError(
+                "Multiple metadata.txt files; specify --source PATH"
+            )
+        if matches:
+            return matches[0]
         paths = [
             p.parent
             for pattern in ("*/metadata.txt", "src/*/metadata.txt")
@@ -457,6 +510,24 @@ class ProjectMigration:
                 f"Cleanup unavailable; review project: {error}"
             )
             plan.cleanup_blocked = True
+
+
+def _preserve_form_defaults(current: dict, imported: dict) -> None:
+    """Scope pb_tool generation settings to the incoming forms only."""
+    compile_ui = imported.pop("compile", True)
+    filename = imported.pop("filename", None)
+    overrides = imported.get("overrides", {})
+    for path in imported["files"]:
+        options = overrides.get(path, {})
+        generate = options.get("compile", compile_ui)
+        if generate != current.get("compile", True):
+            options["compile"] = generate
+        if generate and filename != current.get("filename"):
+            options["filename"] = filename
+        if options:
+            overrides[path] = options
+    if overrides:
+        imported["overrides"] = overrides
 
 
 def _compare_metadata(

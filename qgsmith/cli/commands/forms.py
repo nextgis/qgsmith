@@ -50,6 +50,8 @@ def compile_forms(
     project = invocation(ctx).project()
     compile_enabled = project.settings("forms").get("compile", True)
     action = "Compiling forms" if compile_enabled else "Copying forms"
+    if project.settings("forms").get("overrides"):
+        action = "Processing forms"
     with ctx.obj.progress(action):
         paths = [
             str(path) for path in stage_forms(project, _paths(ctx, files))

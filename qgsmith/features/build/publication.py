@@ -100,8 +100,9 @@ class BuildPublication:
         """Publish files under the lock and optionally prune stale outputs.
 
         :param fingerprints: Successful generator keys for payload files.
-            Recovery drops keys for interrupted writes and preserves ownership
-            only when the journal confirms it.
+            Payload files without a key invalidate any previous key. Recovery
+            drops keys for interrupted writes and preserves ownership only
+            when the journal confirms it.
         """
         inputs = self.check_inputs(inputs)
         original, owned = self._read_receipt()
@@ -139,6 +140,8 @@ class BuildPublication:
                 for path, key in entries.items()
                 if self.root / path in preserve
             }
+        for path in payload:
+            entries.pop(path, None)
         entries.update(fingerprints or {})
         entries = {path: entries[path] for path in owned if path in entries}
         if original != self._receipt_data(owned, entries):
