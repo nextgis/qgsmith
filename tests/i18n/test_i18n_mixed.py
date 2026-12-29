@@ -88,6 +88,198 @@ def test_missing_languages(project, ext):
 
 
 @pytest.mark.parametrize("ext", ["ts", "xlf"])
+@pytest.mark.parametrize("problem", ["config", "invalid XML", "conflict"])
+def test_source_language_errors_leave_catalogs_untouched(
+    project, ext, problem
+):
+    config = Path("pyproject.toml")
+    settings = (
+        '[project]\nname="demo"\n[tool.qgsmith.i18n]\n'
+        f'languages=["ru"]\nfiles=["src/demo/i18n/*.{ext}"]\n'
+        'source-language="en"\n'
+    )
+    config.write_text(settings)
+    source = project / "main.py"
+    source.write_text('QCoreApplication.translate("P", "Before")')
+    run("update")
+    catalog = project / f"i18n/ru.{ext}"
+    attribute = "sourcelanguage" if ext == "ts" else "source-language"
+    invalid = '"INVALID LOCALE"'
+    if problem == "config":
+        config.write_text(settings.replace('"en"', invalid))
+    elif problem == "invalid XML":
+        catalog.write_text(
+            catalog.read_text().replace(
+                f'{attribute}="en"', f"{attribute}={invalid}"
+            )
+        )
+    else:
+        config.write_text(settings.replace('"en"', '"fr"'))
+    source.write_text('QCoreApplication.translate("P", "After")')
+    before = catalog.read_bytes()
+    expected = (
+        "conflicts with"
+        if problem == "conflict"
+        else "Invalid source language"
+    )
+    for args in [("update", "--dry-run"), ("update",), ("check", "--release")]:
+        assert expected in run(*args, code=1)
+        assert catalog.read_bytes() == before
+
+
+def test_invalid_source_locale_cannot_create_catalog_directory(project):
+    with Path("pyproject.toml").open("a") as config:
+        config.write('source-language="INVALID LOCALE"\n')
+    (project / "main.py").write_text('QCoreApplication.translate("P", "Open")')
+    for args in [("update", "--dry-run"), ("update",)]:
+        assert "Invalid source language" in run(*args, code=1)
+        assert not (project / "i18n").exists()
+
+
+@pytest.mark.parametrize("ext", ["ts", "xlf"])
+def test_explicit_source_locale_controls_qm_and_keeps_xml(project, ext):
+    if not shutil.which("lrelease6"):
+        pytest.skip("needs lrelease6")
+    Path("pyproject.toml").write_text(
+        '[project]\nname="demo"\n[tool.qgsmith.i18n]\n'
+        f'languages=["ru"]\nfiles=["src/demo/i18n/*.{ext}"]\n'
+        'source-language="fr"\nlookup="id"\n'
+    )
+    (project / "main.py").write_text('#% "Open"\nqtTrId("open")')
+    run("update")
+    catalog = project / f"i18n/ru.{ext}"
+    attribute = "sourcelanguage" if ext == "ts" else "source-language"
+    catalog.write_text(
+        catalog.read_text().replace(
+            f'{attribute}="fr"', f'{attribute}="fr_FR"'
+        )
+    )
+    before = catalog.read_bytes()
+    run("check", "--strict")
+    run("update")
+    run("compile", "--lrelease", "lrelease6")
+    assert catalog.read_bytes() == before
+    fallbacks = Path("build/demo/i18n").glob("ids_source_*.qm")
+    assert [path.name for path in fallbacks] == ["ids_source_fr.qm"]
+    run("convert", "--to", ext, "-o", "out", "-l", "ru")
+    assert Path(f"out/@default/id/ru.{ext}").read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("languages", "pattern"),
+    [
+        ('["ru"]', "src/demo/typo/*.ts"),
+        ('["ru","de"]', "src/demo/typo/**/missing?.ts"),
+    ],
+)
+def test_unmatched_catalog_glob_blocks_update(project, languages, pattern):
+    Path("pyproject.toml").write_text(
+        f'[project]\nname="demo"\n[tool.qgsmith.i18n]\nlanguages={languages}\n'
+    )
+    source = project / "main.py"
+    source.write_text('QCoreApplication.translate("P", "Before")')
+    run("update", "-l", "ru")
+    catalog = project / "i18n/ru.ts"
+    before = catalog.read_bytes()
+    with Path("pyproject.toml").open("a") as config:
+        config.write(f'files=["src/demo/i18n/*.ts", "{pattern}"]\n')
+    source.write_text('QCoreApplication.translate("P", "After")')
+    for args in [("update", "--dry-run"), ("update",), ("check", "--strict")]:
+        assert "No catalog matches src/demo/typo/" in run(*args, code=1)
+        assert catalog.read_bytes() == before
+        assert not (project / "i18n/de.ts").exists()
+        assert not (project / "typo").exists()
+
+
+def test_overlapping_glob_matches_new_catalog_in_absent_directory(project):
+    with Path("pyproject.toml").open("a") as config:
+        config.write(
+            'files=["src/demo/i18n/{language}.ts", "src/demo/**/*.ts"]\n'
+        )
+    (project / "main.py").write_text('QCoreApplication.translate("P", "Open")')
+    preview = run("update", "--dry-run")
+    assert "src/demo/i18n/ru.ts" in preview
+    assert not (project / "i18n").exists()
+    run("update")
+    assert (project / "i18n/ru.ts").is_file()
+    run("check", "--strict")
+
+
+@pytest.mark.parametrize(
+    ("plural", "rule", "conflict"),
+    [
+        (False, 'context="Panel"\nnumerus=true', "numerus"),
+        (True, 'context="Panel"\nnumerus=false', "numerus"),
+        (False, 'context="Other"', "Rule conflict"),
+        (False, "id-argument=0", "Rule conflict"),
+        (False, 'context="Panel"\nid-argument=0', "Incompatible ID rule"),
+        (True, 'context="Panel"', ""),
+        (True, 'context="Panel"\nnumerus=true', ""),
+        (False, 'context="Panel"\nnumerus=false', ""),
+    ],
+)
+def test_inferred_wrapper_rule_conflicts_before_writing(
+    project, plural, rule, conflict
+):
+    source = project / "main.py"
+    wrapper = project / "localization.py"
+    arguments = ", None, 2" if plural else ""
+    literal = "%n files" if plural else "Open"
+    wrapper.write_text(
+        "def label(text):\n"
+        f'    return QCoreApplication.translate("Panel", text{arguments})\n'
+    )
+    source.write_text(
+        f'from demo.localization import label\nlabel("{literal}")'
+    )
+    run("update")
+    with Path("pyproject.toml").open("a") as config:
+        config.write(
+            "\n[[tool.qgsmith.i18n.functions]]\n"
+            f'name="demo.localization.label"\n{rule}\n'
+        )
+    catalogs = {path: path.read_bytes() for path in project.rglob("*.ts")}
+    if conflict:
+        source.write_text(source.read_text() + f'\nlabel("Other {literal}")')
+    for args in [("update", "--dry-run"), ("update",), ("check", "--strict")]:
+        output = run(*args, code=int(bool(conflict)))
+        if conflict:
+            assert conflict in output
+        assert {
+            path: path.read_bytes() for path in project.rglob("*.ts")
+        } == catalogs
+    entry = ET.parse(project / "i18n/ru.ts").find(".//message")
+    assert entry is not None
+    assert (entry.get("numerus") == "yes") == plural
+
+
+def test_inferred_numerus_rule_checks_forwarded_default_and_actual_count(
+    project,
+):
+    with Path("pyproject.toml").open("a") as config:
+        config.write(
+            '[[tool.qgsmith.i18n.functions]]\nname="demo.main.label"\n'
+            'context="Panel"\nnumerus=true\n'
+        )
+    source = project / "main.py"
+    source.write_text("""def label(text, count=2):
+    return QCoreApplication.translate("Panel", text, None, count)
+def show(text, count=2):
+    return label(text, count)
+show("%n files")
+""")
+    run("update")
+    catalog = project / "i18n/ru.ts"
+    before = catalog.read_bytes()
+    assert ET.parse(catalog).find('.//message[@numerus="yes"]') is not None
+    source.write_text(
+        source.read_text().replace('show("%n files")', 'show("Open", -1)')
+    )
+    assert "Rule conflict with inferred call: numerus" in run("update", code=1)
+    assert catalog.read_bytes() == before
+
+
+@pytest.mark.parametrize("ext", ["ts", "xlf"])
 @pytest.mark.parametrize("name", ["app", "foo", "xx", "ru_RU"])
 def test_wildcard_language_requires_confirmation(project, ext, name):
     config = Path("pyproject.toml")
@@ -658,12 +850,56 @@ def test_remove_label_preserves_finished_translation(project, designer):
     run("check", "--strict")
     source.write_text(source.read_text().replace(marker, ""))
     assert "out of date" in run("check", "--strict", code=1)
+    assert "save: Remove source label 'File'" in run("update", "--dry-run")
     run("update")
     tree = ET.parse(ts)
     assert tree.find(".//label") is None
     target = tree.find('.//message[@id="save"]/translation')
     assert target is not None and not target.attrib
     assert target.text == "Сохранить"
+    run("check", "--strict")
+
+
+def test_update_preserves_manual_label_until_source_adopts_it(project):
+    source = project / "panel.py"
+    code = '#% "Save"\nqtTrId("save")'
+    source.write_text(code)
+    folder = project / "i18n"
+    folder.mkdir()
+    catalog = folder / "ru.ts"
+    catalog.write_text("""<TS version="2.1" language="ru">
+<context><name></name><message id="save"><source>Save</source>
+<label>Manual</label><translation type="unfinished">Сохранить</translation>
+</message></context></TS>""")
+
+    def assert_entry(label):
+        tree = ET.parse(catalog)
+        assert tree.findtext(".//label") == label
+        target = tree.find('.//message[@id="save"]/translation')
+        assert target is not None and target.attrib == {"type": "unfinished"}
+        assert target.text == "Сохранить"
+
+    run("update")
+    assert_entry("Manual")
+    run("check", "--strict")
+    source.write_text("#@ Manual\n" + code)
+    before = catalog.read_bytes()
+    assert "save: Adopt label 'Manual' from source" in run(
+        "update", "--dry-run"
+    )
+    assert catalog.read_bytes() == before
+    run("update")
+    assert_entry("Manual")
+    source.write_text("#@ Menu\n" + code)
+    assert "save: Change label 'Manual' to 'Menu'" in run(
+        "update", "--dry-run"
+    )
+    run("update")
+    assert_entry("Menu")
+    source.write_text(code)
+    assert "save: Remove source label 'Menu'" in run("update", "--dry-run")
+    run("update")
+    assert_entry(None)
     run("check", "--strict")
 
 

@@ -10,6 +10,11 @@ from qgsmith.features.project.paths import matches
 from .catalogs.reader import Lookup
 from .extraction.python import Contract
 
+_LANGUAGE = re.compile(
+    r"[A-Za-z]{2,3}(?:[-_][A-Za-z]{4})?"
+    r"(?:[-_](?:[A-Za-z]{2}|[0-9]{3}))?"
+)
+
 
 @dataclass(frozen=True)
 class Domain:
@@ -108,6 +113,7 @@ class Configuration:
     metadata_domain: str | None
     coverage: dict[str, int]
     locations: str | None
+    explicit_source_language: bool
 
     def validate_selection(self, names: list[str] | None) -> None:
         if names and ("" in names or set(names) - self.domains.keys()):
@@ -116,6 +122,13 @@ class Configuration:
 
 def locale(name: str) -> str:
     return name.replace("-", "_").lower()
+
+
+def validate_source_language(value: object) -> str:
+    """Accept language, optional script and optional territory for TS/QM."""
+    if not isinstance(value, str) or not _LANGUAGE.fullmatch(value):
+        raise ValueError(f"Invalid source language: {value!r}")
+    return value
 
 
 def filename(pattern: str, language: str) -> Path | None:
@@ -246,11 +259,7 @@ def default_files(options: dict, root: Path) -> None:
 def target_languages(values: object) -> tuple[str, ...]:
     languages = patterns(values)
     for value in languages:
-        if not re.fullmatch(
-            r"[a-zA-Z]{2,3}(?:[-_][a-zA-Z]{4})?"
-            r"(?:[-_](?:[a-zA-Z]{2}|[0-9]{3}))?",
-            value,
-        ):
+        if not _LANGUAGE.fullmatch(value):
             raise ValueError(f"Invalid target language: {value}")
     if len({v.lower().replace("-", "_") for v in languages}) != len(languages):
         raise ValueError("Duplicate target languages")
@@ -352,12 +361,12 @@ class _ProjectSettings:
         if unknown:
             names = ", ".join(sorted(unknown))
             raise ValueError(f"Unknown i18n setting: {names}")
-        language = options.get("source-language", "en")
+        language = validate_source_language(
+            options.get("source-language", "en")
+        )
         locations = options.get("locations")
         if locations not in (None, "absolute", "relative", "none"):
             raise ValueError("Expected locations: absolute, relative or none")
-        if not isinstance(language, str) or not language:
-            raise ValueError("Invalid source language")
         domains = self._domains()
         owner = self._inherit(domains)
         return Configuration(
@@ -369,6 +378,7 @@ class _ProjectSettings:
             owner,
             self._coverage(),
             locations,
+            "source-language" in options,
         )
 
     def _coverage(self) -> dict[str, int]:
@@ -468,6 +478,7 @@ class _FunctionRule:
     def contract(self) -> Contract:
         rule = self.rule
         if self.by_id and rule.keys() & {
+            "context",
             "source-argument",
             "context-argument",
             "disambiguation-argument",
@@ -498,7 +509,7 @@ class _FunctionRule:
             source,
             rule.get("disambiguation-argument"),
             rule.get("count-argument"),
-            rule.get("numerus", False),
+            rule.get("numerus"),
             self.by_id,
         )
 

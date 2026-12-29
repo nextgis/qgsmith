@@ -50,12 +50,14 @@ class Contract:
     source: int
     comment: int | None = None
     count: int | None = None
-    plural: bool = False
+    # None denotes a configured rule with no explicit numerus assertion.
+    plural: bool | None = False
     by_id: bool = False
     parameters: tuple[str, ...] = ()
     fixed_comment: str | None = None
     defaults: tuple[tuple[int, ast.expr], ...] = ()
     formatting: bool = False
+    numerus_assertion: bool | None = None
 
     def arguments(self, call: ast.Call) -> dict[int, ast.expr]:
         args = dict(enumerate(call.args))
@@ -85,6 +87,27 @@ class Contract:
         ):
             raise ValueError("Missing translation argument")
         return args
+
+    def is_plural(self, args: dict[int, ast.expr]) -> bool:
+        """Resolve the actual call, including a forwarded or default count."""
+        return bool(self.plural) or (
+            self.count in args and has_count(args[self.count])
+        )
+
+    def assert_numerus(
+        self, expected: bool | None, inherited: bool | None
+    ) -> "Contract":
+        """Check fixed numerus and carry assertions for a forwarded count."""
+        assertions = {
+            value for value in (expected, inherited) if value is not None
+        }
+        if self.count is None or self.plural:
+            assertions.add(bool(self.plural))
+        if len(assertions) > 1:
+            raise ValueError("numerus")
+        if self.count is not None and not self.plural and assertions:
+            return replace(self, numerus_assertion=assertions.pop())
+        return self
 
 
 _OBJECT_TR = Contract(
@@ -376,6 +399,13 @@ class Analyzer:
         ):
             self.ambiguous[name] = self.index.locations[node]
             raise ValueError(f"Rule conflict with {name}")
+        try:
+            inferred = inferred.assert_numerus(
+                rule.plural if rule else None, inner.numerus_assertion
+            )
+        except ValueError as error:
+            self.ambiguous[name] = self.index.locations[node]
+            raise ValueError(f"Rule conflict with {name}: numerus") from error
         self.inferred[name] = inferred
         return inferred
 
@@ -791,9 +821,10 @@ class Analyzer:
             value = args[contract.comment]
             if not (isinstance(value, ast.Constant) and value.value is None):
                 comment = self.index.string(value)
-        plural = contract.plural or (
-            contract.count in args and has_count(args[contract.count])
-        )
+        plural = contract.is_plural(args)
+        expected = contract.numerus_assertion
+        if expected is not None and plural != expected:
+            raise ValueError("Rule conflict with inferred call: numerus")
         expression = args[contract.source]
         if contract.by_id:
             expression = self._id_expression(expression)

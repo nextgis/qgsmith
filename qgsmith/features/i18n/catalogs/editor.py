@@ -11,6 +11,8 @@ from ..model import CatalogPlan, IdKey, Key, Message
 from .locations import TsLocations
 from .reader import XLIFF, Catalog, Entry, Snapshot
 
+_SOURCE_LABEL = "extra-qgsmith-source-label"
+
 
 @dataclass(frozen=True)
 class SourceMetadata:
@@ -18,6 +20,25 @@ class SourceMetadata:
 
     path: str
     mode: str
+
+    @staticmethod
+    def label_change(entry: Entry | None, label: str | None) -> str | None:
+        """Describe a label edit, including adoption of an existing label.
+
+        An unmarked TS label belongs to the catalog until the source supplies
+        a label. Once marked, removing the source annotation removes the label.
+        """
+        old = entry.label if entry is not None else None
+        owned = entry is not None and _source_label(entry.element) is not None
+        if label is not None and (old != label or not owned):
+            if old == label:
+                return f"Adopt label {label!r} from source"
+            if old is None:
+                return f"Set label {label!r}"
+            return f"Change label {old!r} to {label!r}"
+        if label is None and owned:
+            return f"Remove source label {old!r}"
+        return None
 
     def refresh(
         self,
@@ -53,22 +74,32 @@ class SourceMetadata:
         if list(map(signature, existing)) != list(map(signature, locations)):
             replace_locations(item, existing, locations, ts)
         update_hint(item, "\n".join(message.extra_comments), ts)
-        if message.id and ts and not message.label:
-            label = item.find("label")
-            if label is not None:
-                item.remove(label)
-        elif message.id and message.label:
-            if not ts:
+        if message.id:
+            self._apply_label(item, message)
+        annotations(item, message)
+
+    def _apply_label(self, item: ET.Element, message: Message) -> None:
+        if item.tag != "message":
+            if message.label is not None:
                 raise ValueError(
                     f"Cannot preserve ID label in XLIFF: {message.id}"
                 )
-            label = item.find("label")
-            if label is None:
-                label = ET.Element("label")
-                index = list(item).index(child(item, "source")) + 1
-                item.insert(index, label)
-            label.text = message.label
-        annotations(item, message)
+            return
+        label = item.find("label")
+        ownership = _source_label(item)
+        if message.label is None:
+            if ownership is not None:
+                item.remove(ownership)
+                if label is not None:
+                    item.remove(label)
+            return
+        if label is None:
+            label = ET.Element("label")
+            index = list(item).index(child(item, "source")) + 1
+            item.insert(index, label)
+        label.text = message.label
+        if ownership is None:
+            ET.SubElement(item, _SOURCE_LABEL).text = "true"
 
     def _locations(self, message: Message, ts: bool) -> list[ET.Element]:
         if self.mode == "none":
@@ -165,6 +196,23 @@ class CatalogEditor:
             if key not in removed:
                 status = statuses.get(key, entry.status)
                 validate_entry(entry, updated.entries[key], status)
+
+
+def _source_label(item: ET.Element) -> ET.Element | None:
+    markers = item.findall(_SOURCE_LABEL)
+    if not markers:
+        return None
+    marker = markers[0]
+    if (
+        len(markers) != 1
+        or len(marker)
+        or marker.attrib
+        or marker.text != "true"
+    ):
+        raise ValueError(
+            f"Invalid source label marker for ID {item.get('id')}"
+        )
+    return marker
 
 
 def empty_catalog(language: str, source: str, xliff: bool) -> Catalog:
@@ -390,9 +438,14 @@ def annotations(item: ET.Element, message: Message) -> None:
 
 def extra_field(item: ET.Element, value: str) -> None:
     name, _, text = value.partition(" ")
-    if item.tag != "message" or not name.replace("-", "_").isidentifier():
+    tag = "extra-" + name
+    if (
+        item.tag != "message"
+        or not name.replace("-", "_").isidentifier()
+        or tag == _SOURCE_LABEL
+    ):
         raise ValueError(f"Unsupported extra field: {name}")
-    element = child(item, "extra-" + name)
+    element = child(item, tag)
     if len(element) or element.attrib or element.text not in (None, text):
         raise ValueError(f"Conflicting extra field: {name}")
     element.text = text

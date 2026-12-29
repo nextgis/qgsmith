@@ -32,6 +32,18 @@ qgsmith uses the configured source language and infers the target from
 infer `de`. A file named `app.ts` alone gives no reliable language. For XLIFF
 keep all `file` elements consistent. Check the preview before filling gaps.
 
+An explicit `source-language` must agree with the catalog before qgsmith
+writes changes. Qt Linguist may expand `en` to `en_US`; qgsmith preserves
+that spelling in the file and uses `en` for the configured source fallback.
+An empty catalog glob is valid during `update` only if a planned new catalog
+matches it. An unrelated new file cannot mask a typo in another pattern.
+
+`tool.qgsmith.exclude-files` filters Python source paths for both packaging
+and translation extraction. Paths are relative to the project root. For
+example, `src/maps/**/generated.py` excludes `generated.py` directly in
+`src/maps` and in its subdirectories. The `i18n.include` and `i18n.exclude`
+filters affect extraction only. `i18n.files` selects catalogs independently.
+
 TS locations may be `absolute` (line numbers), `relative` (Qt line deltas)
 or `none`. Omitting the option preserves existing TS location conventions.
 XLIFF stores paths in `file/@original` and location context groups.

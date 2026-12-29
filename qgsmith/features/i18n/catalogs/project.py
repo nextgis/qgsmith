@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 from collections.abc import Collection, Iterator
+from fnmatch import fnmatch
 from functools import cached_property
 from itertools import product
 from pathlib import Path
@@ -12,7 +13,14 @@ from qgsmith.infrastructure.filesystem.atomic import Replacement
 
 from .._inputs import INPUT_ERRORS
 from ..checks.quality import CatalogQuality
-from ..config import Domain, filename, locale, project_config
+from ..config import (
+    Configuration,
+    Domain,
+    filename,
+    locale,
+    project_config,
+    validate_source_language,
+)
 from ..extraction.sources import SourceIndex
 from ..model import Analysis, IdKey, Location, TextKey
 from .editor import SourceMetadata, empty_catalog
@@ -43,10 +51,13 @@ class CatalogReader:
         result: Analysis,
         action: CatalogAction | Literal["add"],
         languages: list[str] | None,
+        *,
+        config: Configuration | None = None,
     ):
         self.project = project
         self.result = result
         self.action = action
+        self.config = config if config is not None else project_config(project)
         self.languages = set(map(locale, languages or []))
         self.seen: dict[str, tuple[str, Lookup]] = {}
         self.primary = PrimaryCatalogs()
@@ -68,7 +79,7 @@ class CatalogReader:
     def exchange_snapshot(
         self, file: Path, policy: Lookup, domain: str
     ) -> Snapshot:
-        settings = project_config(self.project).domains[domain]
+        settings = self.config.domains[domain]
         self._read_file(file, domain, policy, [], settings)
         if not self.result.complete:
             raise ValueError(self.result.errors())
@@ -87,13 +98,15 @@ class CatalogReader:
 
     def guards(self, name: str, candidate: Snapshot) -> list[Replacement]:
         """Guard all existing primaries against changes during an addition."""
-        domains = project_config(self.project).domains
+        domains = self.config.domains
         owners = self._owners(name, candidate, domains)
         existing = []
         guards = []
         for file, (domain, policy) in owners.items():
             path = self._path(file)
-            snapshot = self.load(file, policy, domain, domains[domain])
+            settings = domains[domain]
+            snapshot = self.load(file, policy, domain, settings)
+            self._languages(snapshot, settings, Path(path))
             existing.append(snapshot)
             data = snapshot.data
             assert data is not None
@@ -132,8 +145,12 @@ class CatalogReader:
                 continue
             if domain:
                 self.result.domains.setdefault(domain, {})
-            self._read_domain(domain, settings, excluded)
-            self._declared(domain, settings, domains)
+            empty = self._read_domain(domain, settings, excluded)
+            created = self._declared(domain, settings, domains)
+            for pattern in empty:
+                matched = any(matches_new_catalog(p, pattern) for p in created)
+                if not matched:
+                    self._empty_pattern(pattern)
         self.validate(self.result.catalogs.snapshots.values())
         if self.action in ("compare", "update"):
             self._check_coverage(domains, requested)
@@ -154,32 +171,32 @@ class CatalogReader:
         language: str,
         policy: Lookup,
         domains: dict[str, Domain],
-    ) -> None:
+    ) -> Path:
         candidates = {
-            filename(p, language) for p, m in settings.catalogs if m == policy
+            path
+            for pattern, mode in settings.catalogs
+            if mode == policy and (path := filename(pattern, language))
         }
-        if len(candidates) != 1 or None in candidates:
+        if len(candidates) != 1:
             raise ValueError(
                 f"Expected one catalog template for {language} in {domain}"
             )
         relative = candidates.pop()
-        assert relative is not None
         target = self.project.root / relative
         path = contained_path(self.project.root, target)
         if (
             target.resolve() != target
             or not target.is_relative_to(self.project.source_root)
+            or self.project.is_in_build_output(target)
             or target.exists()
             or path in self.seen
         ):
             raise ValueError(f"Unsafe or conflicting catalog target: {path}")
-        for owner, group in domains.items():
-            for pattern, mode in group.patterns:
-                if (owner, mode) != (domain, policy) and (
-                    relative.match(pattern)
-                    or matches_new_catalog(self.project.root, target, pattern)
-                ):
-                    raise ValueError(f"Conflicting catalog settings: {path}")
+        for pattern, owner in self._patterns(domains):
+            if owner != (domain, policy) and matches_new_catalog(
+                relative, pattern
+            ):
+                raise ValueError(f"Conflicting catalog settings: {path}")
         self.seen[path] = (domain, policy)
         xliff = relative.suffix != ".ts"
         catalog = empty_catalog(language, self.result.source_language, xliff)
@@ -193,6 +210,7 @@ class CatalogReader:
         self.primary.add(path, snapshot)
         self._record_modes(snapshot)
         self._compare_snapshot(path, snapshot, "absolute")
+        return relative
 
     def _read_companions(self, domain: str, settings: Domain) -> None:
         for pattern, mode in settings.patterns:
@@ -213,11 +231,10 @@ class CatalogReader:
     def _claims(
         self, domains: dict[str, Domain], name: str, candidate: Snapshot
     ) -> Iterator[tuple[Path, tuple[str, Lookup]]]:
-        root = self.project.root
         requested = (candidate.domain, candidate.policy)
 
         for pattern, owner in self._patterns(domains):
-            matches = matches_new_catalog(root, root / name, pattern)
+            matches = matches_new_catalog(Path(name), pattern)
             if matches and owner != requested:
                 raise ValueError(f"Conflicting domain or lookup mode: {name}")
 
@@ -274,23 +291,35 @@ class CatalogReader:
 
     def _read_domain(
         self, domain: str, settings: Domain, excluded: list[str]
-    ) -> None:
-        for pattern, policy in settings.patterns:
-            allow_empty = bool(settings.languages) and self.action == "update"
-            files = self._files(pattern, allow_empty)
+    ) -> list[str]:
+        empty = []
+        patterns = settings.patterns
+        for pattern, policy in patterns:
+            files = self._catalog_files(pattern)
+            if not files:
+                if self.action == "update":
+                    empty.append(pattern)
+                else:
+                    self._empty_pattern(pattern)
             for file in files:
                 self._read_file(file, domain, policy, excluded, settings)
+        # A wholly empty domain can be outside an explicit language selection.
+        if (
+            len(empty) == len(patterns)
+            and settings.languages
+            and self.languages
+            and self.languages.isdisjoint(map(locale, settings.languages))
+        ):
+            return []
+        return empty
 
-    def _files(self, pattern: str, allow_empty: bool) -> list[Path]:
-        files = self._catalog_files(pattern)
-        if not files and not allow_empty:
-            self.result.issue(
-                "I18N005",
-                Location("pyproject.toml"),
-                f"No catalog matches {pattern}",
-                "Check the pattern or run qgsmith i18n add LANGUAGE.",
-            )
-        return files
+    def _empty_pattern(self, pattern: str) -> None:
+        self.result.issue(
+            "I18N005",
+            Location("pyproject.toml"),
+            f"No catalog matches {pattern}",
+            "Check the pattern or run qgsmith i18n add LANGUAGE.",
+        )
 
     def _catalog_files(self, pattern: str) -> list[Path]:
         return sorted(
@@ -301,10 +330,11 @@ class CatalogReader:
 
     def _declared(
         self, domain: str, settings: Domain, domains: dict[str, Domain]
-    ) -> None:
+    ) -> list[Path]:
         if settings.languages and not settings.catalogs:
             raise ValueError(f"No catalog patterns for {domain}")
         modes = dict.fromkeys(policy for _, policy in settings.catalogs)
+        created = []
         for language in settings.languages:
             if self.languages and locale(language) not in self.languages:
                 continue
@@ -314,7 +344,9 @@ class CatalogReader:
                 if self.action != "update":
                     reason = f"Missing declared language {language}"
                     raise ValueError(reason + "; run i18n update")
-                self.create(domain, settings, language, mode, domains)
+                file = self.create(domain, settings, language, mode, domains)
+                created.append(file)
+        return created
 
     def _record_modes(self, snapshot: Snapshot) -> None:
         for mode in snapshot.modes:
@@ -332,7 +364,7 @@ class CatalogReader:
     ) -> None:
         project, result = self.project, self.result
         if any(
-            matches_new_catalog(project.root, file, pattern)
+            matches_new_catalog(file.relative_to(project.root), pattern)
             for pattern in excluded
         ):
             raise ValueError(f"Conflicting domains for {file}")
@@ -358,19 +390,37 @@ class CatalogReader:
         self, snapshot: Snapshot, settings: Domain, path: Path
     ) -> None:
         catalog = snapshot.catalog
-        source = self.result.source_language
         if self.action in ("compare", "update"):
             if not catalog.language:
                 catalog.language = settings.infer_language(path)
-            snapshot.fill_languages(source)
-        if (
-            catalog.root.tag == "TS"
-            and settings.languages
-            and locale(catalog.source_language).startswith(
-                locale(source) + "_"
+            snapshot.fill_languages(self.config.language)
+        if catalog.source_language:
+            snapshot.effective_source_language = self._source_locale(
+                catalog.source_language,
+                linguist_ts=(
+                    catalog.root.tag == "TS" and bool(settings.languages)
+                ),
             )
-        ):
-            catalog.source_language = source
+
+    def _source_locale(self, actual: str, *, linguist_ts: bool) -> str:
+        """Use explicit config for fallback without rewriting XML spelling."""
+        validate_source_language(actual)
+        configured = self.config.language
+        base = locale(configured)
+        normalized = locale(actual)
+        # Linguist can append a territory when saving a neutral locale.
+        parent, _, territory = normalized.rpartition("_")
+        expanded = parent == base and (
+            len(territory) == 2 or territory.isdigit()
+        )
+        if self.config.explicit_source_language:
+            if normalized != base and not expanded:
+                raise ValueError(
+                    f"Catalog source language {actual!r} conflicts with "
+                    f"configured source-language {configured!r}"
+                )
+            return configured
+        return configured if linguist_ts and expanded else actual
 
     def _review(self, path: str, snapshot: Snapshot) -> None:
         root = snapshot.catalog.root
@@ -405,6 +455,24 @@ class CatalogReader:
             existing=existing,
             quality=CatalogQuality(result, path),
         )
+        if not snapshot.accepts_ids or snapshot.catalog.root.tag != "TS":
+            return
+        plan = result.catalogs.plan(path)
+        messages = result.for_domain(snapshot.domain)
+        affected = list(plan.refresh)
+        for kind in ("added", "changed", "restored"):
+            affected.extend(plan.changes[kind])
+        for key in (k for k in affected if isinstance(k, IdKey)):
+            entry = snapshot.catalog.entries.get(key)
+            change = SourceMetadata.label_change(entry, messages[key].label)
+            if change:
+                result.issue(
+                    "I18N017",
+                    Location(path),
+                    f"{key}: {change}",
+                    "Review the label in the update preview.",
+                    warning=True,
+                )
 
 
 def analyze(
@@ -425,42 +493,54 @@ def analyze(
         if catalog_action in ("extract", "compare", "update"):
             SourceIndex(project, config, output=output).extract(result, domain)
         if catalog_action != "extract":
-            reader = CatalogReader(project, result, catalog_action, language)
+            reader = CatalogReader(
+                project, result, catalog_action, language, config=config
+            )
             reader.read(config.domains, domain)
     except INPUT_ERRORS as error:
         result.failure("pyproject.toml", error)
     return result
 
 
-def matches_new_catalog(root: Path, target: Path, pattern: str) -> bool:
-    glob = Path(pattern)
-    if (
-        not glob.name
-        or glob.name == "**"
-        or not Path(target.name).match(glob.name)
-    ):
+def matches_new_catalog(relative: Path, pattern: str) -> bool:
+    """Match a project-relative file as a rooted glob would on disk."""
+    parts = relative.parts
+    segments = Path(pattern).parts
+    if not segments or segments[-1] == "**" or pattern.endswith("/"):
         return False
-    if glob.parent == Path("."):
-        return target.parent == root
-    return target.parent in root.glob(str(glob.parent))
+    positions = {0}
+    for segment in segments:
+        if not positions:
+            return False
+        if segment == "**":
+            positions = set(range(min(positions), len(parts) + 1))
+        else:
+            positions = {
+                index + 1
+                for index in positions
+                if index < len(parts) and fnmatch(parts[index], segment)
+            }
+    return len(parts) in positions
 
 
 def configured_mode(
     project: ProjectContext, path: Path, lookup: str | None
 ) -> tuple[Lookup, str | None]:
+    default = Lookup(lookup) if lookup else Lookup.AUTO
+    if not path.is_relative_to(project.root):
+        return default, None
+    relative = path.relative_to(project.root)
     matches = {
         (mode, name)
         for name, settings in project_config(project).domains.items()
         for pattern, mode in settings.patterns
-        if matches_new_catalog(project.root, path, pattern)
+        if matches_new_catalog(relative, pattern)
     }
     if len(matches) > 1 or (
         matches and lookup and next(iter(matches))[0].value != lookup
     ):
         raise ValueError(f"Conflicting domain or lookup mode: {path.name}")
-    return next(
-        iter(matches), (Lookup(lookup) if lookup else Lookup.AUTO, None)
-    )
+    return next(iter(matches), (default, None))
 
 
 class _LookupValidation:

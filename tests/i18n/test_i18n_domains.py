@@ -12,6 +12,7 @@ from qgsmith.cli.app import app
 from qgsmith.features.i18n.catalogs.project import analyze
 from qgsmith.features.i18n.catalogs.reader import Lookup, read_catalog
 from qgsmith.features.i18n.catalogs.storage import CatalogWrites
+from qgsmith.features.i18n.catalogs.update import CatalogUpdate
 from qgsmith.features.i18n.compilation.compiler import (
     Delivery,
     QtToolchain,
@@ -80,6 +81,70 @@ def test_default_metadata_follows_plugin_root(project, main):
     assert key not in result.domains["shared"]
     project.qgsmith_settings["i18n"]["metadata"] = False
     assert key not in analyze(project).domains[main]
+
+
+@pytest.mark.skipif(
+    not shutil.which("lrelease") or not shutil.which("lconvert"),
+    reason="Qt Linguist required",
+)
+def test_project_exclusions_match_the_packaged_python_tree(project):
+    project.qgsmith_settings["i18n"] = {
+        "languages": ["ru"],
+        "metadata": False,
+        "include": ["src/maps"],
+        "exclude": ["src/maps/extraction_only.py"],
+        "files": ["src/maps/i18n/ru.ts", "src/maps/i18n/*.ts"],
+    }
+    project.qgsmith_settings["exclude-files"] = [
+        "src/maps/**/generated.py",
+        "src/maps/prefix*",
+        "src/maps/skip_dir",
+        "src/maps/exact.py",
+        "src/maps/name?.py",
+        "src/maps/name*/",
+    ]
+    retained = {
+        "keep.py",
+        "nested/keep.py",
+        "exact_match.py",
+        "namedir/keep.py",
+    }
+    excluded = {
+        "generated.py",
+        "nested/generated.py",
+        "prefix_dir/filtered.py",
+        "prefix_match.py",
+        "skip_dir/filtered.py",
+        "exact.py",
+        "name1.py",
+    }
+    for name in retained | excluded | {"extraction_only.py"}:
+        path = project.source_root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'QCoreApplication.translate("Selection", "{name}")')
+
+    # Bootstrap the exact configured catalog; the overlapping wildcard then
+    # finds the same primary, independent of the source include/exclude rules.
+    catalog = project.source_root / "i18n/ru.ts"
+    catalog.parent.mkdir()
+    catalog.write_text('<TS version="2.1" language="ru"/>')
+    result = analyze(project, catalog_action="update")
+    assert result.complete, result.errors()
+    assert CatalogUpdate(project.root, result, False).write(None) == [
+        "src/maps/i18n/ru.ts"
+    ]
+    current = analyze(project, catalog_action="compare")
+    current.check_current()
+    assert current.complete, current.errors()
+    entries = read_catalog(catalog.read_bytes()).entries
+    assert {
+        key.source for key in entries if key.context == "Selection"
+    } == retained
+    candidates = retained | excluded | {"extraction_only.py"}
+    with ZipFile(PluginPackager(project).pack()) as archive:
+        assert set(archive.namelist()) & {
+            f"maps/{name}" for name in candidates
+        } == {f"maps/{name}" for name in retained | {"extraction_only.py"}}
 
 
 def test_default_metadata_requires_text_catalog(project):

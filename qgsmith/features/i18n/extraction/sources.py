@@ -28,6 +28,12 @@ class SourceIndex:
 
     Resolve symbols and validate IDs across the entire plugin before filtering
     the requested domains. Generated resource and form modules are excluded.
+
+    Project-wide ``exclude-files`` uses the build's whole-path matcher on
+    project-relative file paths. A literal directory covers its descendants,
+    ``*`` can span separators, and ``**/`` can match zero directories. Local
+    i18n include/exclude rules add an extraction filter; catalog ``files``
+    instead uses rooted filesystem globs with component-wise ``*``.
     """
 
     _ignored = frozenset(
@@ -64,7 +70,7 @@ class SourceIndex:
             project.output_directory("build", "build") / project.name,
             output / project.name if output is not None else self.source,
         } - {self.source}
-        self.exclude = project.source_exclusions() + config.exclude
+        self.exclude_files = project.source_exclusions() + config.exclude
 
     def extract(self, result: Analysis, domain: list[str] | None) -> None:
         """Populate the analysis, keeping diagnostics from unreadable files."""
@@ -103,7 +109,7 @@ class SourceIndex:
             return False
         relative = contained_path(self.root, file)
         include = self.config.include
-        return not matches(relative, self.exclude) and (
+        return not matches(relative, self.exclude_files) and (
             not include or matches(relative, include)
         )
 
@@ -112,7 +118,7 @@ class SourceIndex:
         if (
             folder in self.outputs
             or folder.name in self._ignored
-            or matches(relative, self.exclude)
+            or matches(relative, self.config.exclude)
             or self.project.is_build_package(folder)
         ):
             return False

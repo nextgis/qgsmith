@@ -33,6 +33,11 @@ per ID. Python labels also accept `<context>`, `<file>` and `<module>`.
 In `__init__.py` both expand to the package name. `check --strict` detects label
 changes. Use TS for lossless exchange of labeled messages.
 
+On the first update, qgsmith preserves labels entered directly in TS when
+the source supplies no label. Once the source supplies one, qgsmith records
+its origin in `extra-qgsmith-source-label`. Removing the source annotation
+then removes that label. Review label changes with `i18n update --dry-run`.
+
 ## Mixed text and ID lookup
 
 
@@ -99,6 +104,8 @@ context-argument = 0
 Positions start at zero and exclude `self`.
 For a custom ID lookup use `id-argument = 0` with an optional `count-argument`
 or `numerus = true`. `disambiguation-argument` selects a text lookup qualifier.
+When qgsmith can infer a wrapper's lookup behavior, explicit rules must
+agree with it. Omit `numerus` to retain the inferred plural behavior.
 `#= identifier` and `#~ field value` supply a technical TS ID and an extra
 field. Conflicting metadata blocks the update.
 

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 import json
-import re
 import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -19,7 +18,7 @@ from ..catalogs.project import analyze
 from ..catalogs.reader import Catalog, Entry, Lookup, Snapshot, read_catalog
 from ..checks.quality import form_count
 from ..checks.release import ReleasePolicy
-from ..config import locale
+from ..config import locale, validate_source_language
 from ..exchange.conversion import convert
 from ..model import Analysis, IdKey, Key, Message, TextKey
 from ..setup import RECEIPT
@@ -364,6 +363,10 @@ class Delivery:
             raise ValueError(f"Cannot compile catalogs:\n{result.errors()}")
         plan = cls(result)
         for name, snapshot in result.catalogs.snapshots.items():
+            source = snapshot.effective_source_language
+            if source and source != snapshot.catalog.source_language:
+                catalog = replace(snapshot.catalog, source_language=source)
+                snapshot = replace(snapshot, catalog=catalog)
             plan._check_new_keys(name, snapshot)
             if result.metadata_context and Lookup.TEXT in snapshot.modes:
                 snapshot = plan.separate_metadata(snapshot)
@@ -436,8 +439,9 @@ def bundle(artifacts: list[Artifact]) -> dict[Path, bytes]:
 class _SourceCatalogs:
     """Reconcile active ID originals across locales and extracted messages.
 
-    The first catalog establishes the domain's source locale spelling, even
-    when it contains no active IDs. Only nonempty domains produce fallbacks.
+    The reader resolves explicit project locales before compilation. Without
+    one, the first catalog establishes its domain's fallback locale spelling.
+    Only nonempty domains produce fallbacks.
     """
 
     @property
@@ -514,9 +518,7 @@ class _QmCompiler:
         return [self._compile(path, part) for part in parts]
 
     def fallback(self, domain: str, source: Catalog) -> Artifact:
-        language = source.language
-        if not re.fullmatch(r"[a-zA-Z]+(?:[-_][a-zA-Z0-9]+)*", language):
-            raise ValueError("Invalid source language")
+        language = validate_source_language(source.language)
         data = RuntimeCatalog(source).render(fallback=True)
         path = Path("i18n") / domain / f"ids_source_{language}.qm"
         reject_python_cache(path)

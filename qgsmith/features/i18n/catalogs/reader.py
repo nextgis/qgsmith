@@ -171,6 +171,8 @@ class Snapshot:
     domain: str = ""
     locations: str = "absolute"
     language_changed: bool = False
+    # Delivery may use a configured base locale while exchange keeps the XML.
+    effective_source_language: str | None = None
 
     @property
     def accepts_ids(self) -> bool:
