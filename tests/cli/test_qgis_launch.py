@@ -176,28 +176,56 @@ def test_flatpak_selectors_round_trip_from_list_to_info_and_use(
         f"system:{ref}",
     }
     assert all(item["executable"] == str(flatpak) for item in data)
+    assert all("active" not in item for item in data)
     text = runner.invoke(app, [*command, "list", "--color", "never"])
-    assert all(item["selector"] in text.stdout for item in data)
+    assert "Active" not in text.stdout
+    with (project / "pyproject.toml").open("a") as stream:
+        stream.write("\n[tool.qgsmith]\n")
+    text = runner.invoke(app, [*command, "list"])
+    assert "Active" in text.stdout and text.stdout.count("No") == 2
+    assert (
+        "Flatpak (system)" in text.stdout and "Flatpak (user)" in text.stdout
+    )
+    assert "NextGIS QGIS LTR" in text.stdout
     assert not probes and not ConfigurationCache(project).path.exists()
 
     ambiguous = runner.invoke(app, [*command, "info", app_id, "--no-input"])
     assert ambiguous.exit_code == 2, ambiguous.output
     assert "Ambiguous QGIS" in ambiguous.stderr
+    used = runner.invoke(app, [*command, "use", "2"])
+    assert f"Selector: user:{ref}" in used.stdout
+    installations.remove("system")
+    listing = runner.invoke(app, [*command, "list", "--json"])
+    (remaining,) = json.loads(listing.stdout)["data"]
+    assert remaining["active"] and remaining["selector"] == f"user:{ref}"
+    installations.append("system")
     selected = f"system:{ref}"
     probes.clear()
-    used = runner.invoke(app, [*command, "use", selected, "--json"])
+    number = str(
+        next(i for i, row in enumerate(data, 1) if row["selector"] == selected)
+    )
+    used = runner.invoke(app, [*command, "use", number, "--json"])
     assert used.exit_code == 0, used.output
     assert json.loads(used.stdout)["data"]["selector"] == selected
     assert len(probes) == 1 and "--system" in probes[0]
     saved = ConfigurationCache(project).read().preferred_command
     assert saved is not None and saved.flatpak_selector == selected
     probes.clear()
+    listing = runner.invoke(app, [*command, "list", "--json"])
+    assert {
+        row["selector"]: row["active"]
+        for row in json.loads(listing.stdout)["data"]
+    } == {selected: True, f"user:{ref}": False}
+    assert not probes
     info = runner.invoke(app, [*command, "info", "--json"])
     assert info.exit_code == 0, info.output
     assert json.loads(info.stdout)["data"]["selector"] == selected
     assert len(probes) == 1 and "--system" in probes[0]
     installations.remove("system")
     probes.clear()
+    text = runner.invoke(app, [*command, "list"])
+    assert "Flatpak (user)" not in text.stdout and "Yes" not in text.stdout
+    assert runner.invoke(app, [*command, "use", "2"]).exit_code == 2
     missing = runner.invoke(app, [*command, "info", "--no-input"])
     assert missing.exit_code == 1, missing.output
     assert f"QGIS Flatpak installation not found: {selected}" in missing.stderr

@@ -43,6 +43,7 @@ from qgsmith.features.qgis.selection import (
     QgisSelectionError,
     is_flatpak_selector,
 )
+from qgsmith.features.qgis.service import QgisDiscoveryService
 from qgsmith.features.tools.gitignore import GitignoreDownloadError
 from qgsmith.features.tools.pre_commit import PreCommitInstallationError
 
@@ -133,6 +134,14 @@ class Invocation:
         )
 
     def qgis_selector(self, value: str | None) -> str | None:
+        if value and value.isascii() and value.isdecimal():
+            service = QgisDiscoveryService.for_current_platform()
+            for number, item in enumerate(service.numbered_installations(), 1):
+                if str(number) == value:
+                    return item.command.installation_selector
+            raise typer.BadParameter(
+                f"Invalid QGIS number '{value}'; run `qgsmith qgis list`"
+            )
         if (
             value
             and ("/" in value or "\\" in value)

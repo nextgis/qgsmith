@@ -282,7 +282,7 @@ def test_qgis_table_keeps_unicode_paths_and_unknown_versions(
     assert all(cell_len(line) <= width for line in result.stdout.splitlines())
     assert result.stdout.count("Unknown") == 2
     assert "".join(str(path).split()) in "".join(result.stdout.split())
-    assert ("Selector:" in result.stdout) == (width < 120)
+    assert ("Path:" in result.stdout) == (width < 120)
     assert "\x1b" not in result.output
 
 
@@ -1194,6 +1194,9 @@ def test_list_versions_without_probing(tmp_path, monkeypatch):
     def location(args, **kwargs):
         from subprocess import CompletedProcess
 
+        if args[0].name in {"pacman", "dpkg-query", "rpm"}:
+            assert args[-1] == launcher
+            return CompletedProcess(args, 1, b"")
         assert args == [flatpak, "info", "--system", "--show-location", ref]
         return CompletedProcess(args, 0, f"{deployment}\n")
 

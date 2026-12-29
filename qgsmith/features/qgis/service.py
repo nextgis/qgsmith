@@ -110,7 +110,19 @@ class QgisDiscoveryService:
         """List installation launchers without probing or persisting them."""
         return tuple(
             replace(item, version=_installed_version(item.command))
-            for item in self._desktop_candidates(self._candidates())
+            for item in self.numbered_installations()
+        )
+
+    def numbered_installations(self) -> tuple[QgisCandidate, ...]:
+        """Number launchers before probing so failures cannot shift rows."""
+        return tuple(
+            sorted(
+                self._desktop_candidates(self._candidates()),
+                key=lambda item: (
+                    item.command.flatpak_selector is not None,
+                    item.command.installation_selector,
+                ),
+            )
         )
 
     def probe_flatpak(self, selector: str) -> QgisEnvironment:

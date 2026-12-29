@@ -39,6 +39,7 @@ class ProjectContext:
     source_root: Path
     project_settings: dict[str, Any] = field(default_factory=dict)
     qgsmith_settings: dict[str, Any] = field(default_factory=dict)
+    has_qgsmith_table: bool = False
 
     @property
     def package_name(self) -> str:
@@ -150,6 +151,7 @@ class ProjectLocator:
             source_root=source_root,
             project_settings=dict(project),
             qgsmith_settings=settings,
+            has_qgsmith_table=isinstance(qgsmith, dict),
         )
 
     @staticmethod

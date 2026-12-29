@@ -1,4 +1,5 @@
 import os
+from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
@@ -14,11 +15,19 @@ from qgsmith.cli.runtime import (
     OperationError,
     Quiet,
     Verbose,
+    invocation,
 )
 from qgsmith.cli.tables import Column
-from qgsmith.features.qgis.distribution import environment_distribution
+from qgsmith.features.project.configuration import ConfigurationCache
+from qgsmith.features.project.context import ProjectNotFoundError
+from qgsmith.features.qgis.distribution import (
+    environment_distribution,
+    installation_source,
+    product_name,
+)
 from qgsmith.features.qgis.launch import QgisLauncher
-from qgsmith.features.qgis.models import QgisEnvironment
+from qgsmith.features.qgis.models import QgisCandidate, QgisEnvironment
+from qgsmith.features.qgis.selection import same_command
 from qgsmith.features.qgis.service import QgisDiscoveryService
 
 from ._qgis_context import LaunchContext
@@ -27,7 +36,7 @@ _Selector = Annotated[
     str | None,
     typer.Argument(
         metavar="SELECTOR",
-        help="Launcher path, unique version or selector from qgis list.",
+        help="List number, launcher path, Flatpak selector or unique version.",
     ),
 ]
 _Qgis = Annotated[
@@ -35,7 +44,7 @@ _Qgis = Annotated[
     typer.Option(
         "--qgis",
         metavar="SELECTOR",
-        help="Use a launcher path, unique version or Flatpak selector once.",
+        help="Use a list number, path, version or Flatpak selector once.",
     ),
 ]
 _NoInput = Annotated[
@@ -57,6 +66,15 @@ def list_qgis(
 ) -> None:
     """Find QGIS installations without probing runtimes or writing a cache."""
     output = ctx.obj
+    configuration = None
+    try:
+        project = invocation(ctx).project()
+    except ProjectNotFoundError:
+        pass
+    else:
+        cache = ConfigurationCache(project.root)
+        if project.has_qgsmith_table or cache.path.is_file():
+            configuration = cache.read_or_default()
     with output.progress("Discovering QGIS installations"):
         service = QgisDiscoveryService.for_current_platform()
         installations = service.installations()
@@ -71,29 +89,62 @@ def list_qgis(
         }
         for item in installations
     ]
+    columns = [
+        Column(name)
+        for name in ("#", "Name", "Version", "Path", "Distribution")
+    ]
+    if configuration is not None:
+        columns.append(Column("Active"))
+        saved = configuration.preferred_command
+        for row, installation in zip(data, installations, strict=True):
+            row["active"] = saved is not None and same_command(
+                saved, installation.command
+            )
     output.detail(
         "Discovery does not run QGIS or validate its Python environment."
     )
-    rows = [
-        (
-            item["selector"],
-            item["type"],
-            item["source"],
-            item["version"] or "Unknown",
-        )
-        for item in data
-    ]
+    if output.json:
+        output.result(data, "")
+        return
+    scopes = defaultdict(set)
+    refs = defaultdict(set)
+    for entry in installations:
+        if selector := entry.command.flatpak_selector:
+            scope, ref = selector.split(":", 1)
+            app_id = entry.command.arguments[-1]
+            scopes[app_id].add(scope)
+            refs[app_id].add(ref)
+    rows = []
+    for number, (item, entry) in enumerate(
+        zip(data, installations, strict=True), 1
+    ):
+        path, distribution = _display_location(entry, scopes, refs)
+        version = entry.version or "Unknown"
+        cells = (str(number), product_name(entry), version, path, distribution)
+        if "active" in item:
+            cells += ("Yes" if item["active"] else "No",)
+        rows.append(cells)
     output.table(
         data,
-        (
-            Column("Selector"),
-            Column("Type"),
-            Column("Source"),
-            Column("Version"),
-        ),
+        tuple(columns),
         rows,
         empty="No QGIS installations found in the usual system locations.",
     )
+
+
+def _display_location(
+    entry: QgisCandidate,
+    scopes: dict[str, set[str]],
+    refs: dict[str, set[str]],
+) -> tuple[str, str]:
+    selector = entry.command.flatpak_selector
+    if not selector:
+        return str(entry.command.executable), installation_source(entry)
+    scope, ref = selector.split(":", 1)
+    app_id = entry.command.arguments[-1]
+    path = ref if len(refs[app_id]) > 1 else app_id
+    label = f"Flatpak ({scope})" if len(scopes[app_id]) > 1 else "Flatpak"
+    return path, label
 
 
 def info_qgis(
@@ -188,8 +239,8 @@ def use_qgis(
     context.output.success(
         data,
         "Selected",
-        f"QGIS {selected.version} at "
-        f"{' '.join(selected.command.invocation())} for {context.label}",
+        f"{product_name(selected)} {selected.version} for {context.label}\n"
+        f"Selector: {selected.command.installation_selector}",
     )
 
 

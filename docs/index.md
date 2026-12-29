@@ -59,8 +59,11 @@ writing build outputs. Use `--strict` to treat warnings as errors.
 
 ### Selecting and running QGIS
 
-`qgsmith qgis list` shows a selector for each native or Flatpak installation
-of QGIS and NextGIS QGIS. Copy the selector into `qgis info` or `qgis use`.
+`qgsmith qgis list` numbers native and Flatpak installations of QGIS and
+NextGIS QGIS. Use `qgsmith qgis info 2` to inspect the second entry or
+`qgsmith qgis use 2` to save it. The `Active` column marks the project choice.
+Numbers refer to the current list. For automation, use the stable selector
+printed by `qgis use` or returned by `qgis list --json`.
 Flatpak selectors include the installation scope, application ID, architecture
 and branch. For example, to inspect a system-wide NextGIS LTR installation:
 
