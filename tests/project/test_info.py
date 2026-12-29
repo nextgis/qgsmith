@@ -156,10 +156,17 @@ files = ["i18n/{language}.ts"]
 
 
 @pytest.mark.parametrize(
-    ("version", "experimental"), [("1.4.0rc1", True), ("1.4.0", False)]
+    ("version", "override", "experimental"),
+    [
+        ("1.4.0rc1", "", True),
+        ("1.4.0", "", False),
+        ("1.4.0rc1", "experimental = false", False),
+        ("1.4.0", "experimental = true", True),
+    ],
 )
 def test_info_text_and_json_match_build_metadata(
     version: str,
+    override: str,
     experimental: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -184,6 +191,7 @@ supports-qt6 = true
 has-processing-provider = false
 has-server-interface = true
 deprecated = false
+{override}
 """,
         encoding="utf-8",
     )

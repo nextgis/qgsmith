@@ -899,7 +899,7 @@ def test_uninstall_cli_decline_retains_files_and_no_input_does_not_read(
 @pytest.mark.parametrize(
     "group,commands",
     [
-        ("project", "create setup info check build watch clean"),
+        ("project", "create migrate setup info check build watch clean"),
         ("plugin", "install uninstall enable disable load unload reload info"),
         ("package", "build info check publish"),
         ("tools", "list setup check"),

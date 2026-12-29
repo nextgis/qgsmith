@@ -46,15 +46,15 @@ def compile_forms(
     log_file: LogFile = None,
     log_level: LogLevel = None,
 ) -> None:
-    """Generate configured Python modules under build/PROJECT."""
-    with ctx.obj.progress("Compiling forms"):
+    """Stage configured forms as Python modules or original .ui files."""
+    project = invocation(ctx).project()
+    compile_enabled = project.settings("forms").get("compile", True)
+    action = "Compiling forms" if compile_enabled else "Copying forms"
+    with ctx.obj.progress(action):
         paths = [
-            str(path)
-            for path in stage_forms(
-                invocation(ctx).project(), _paths(ctx, files)
-            )
+            str(path) for path in stage_forms(project, _paths(ctx, files))
         ]
-    ctx.obj.detail(f"Generated {len(paths)} form module(s)")
+    ctx.obj.detail(f"Staged {len(paths)} form file(s)")
     ctx.obj.result(
         {"paths": paths},
         "\n".join(paths)
@@ -72,7 +72,7 @@ def list_forms(
     log_file: LogFile = None,
     log_level: LogLevel = None,
 ) -> None:
-    """List Designer sources, generated modules and build status."""
+    """List Designer sources, build targets and status."""
     show_components(ctx, "forms", files)
 
 
@@ -86,7 +86,7 @@ def check_forms(
     log_file: LogFile = None,
     log_level: LogLevel = None,
 ) -> None:
-    """Validate Designer forms and test compilation without publishing."""
+    """Validate Designer forms and test configured compilation."""
     check_components(ctx, "forms", files)
 
 
@@ -152,9 +152,10 @@ def check_components(
         paths = ComponentBuild(invocation(ctx).project()).run(
             component, _paths(ctx, files)
         )
+    kind = "file" if component == "forms" else "module"
     ctx.obj.result(
         {"paths": [str(path) for path in paths]},
-        f"Checked {len(paths)} {component} module(s)",
+        f"Checked {len(paths)} {component} {kind}(s)",
     )
 
 
@@ -164,7 +165,8 @@ def show_components(
     rows = ComponentBuild(invocation(ctx).project()).inventory(
         component, _paths(ctx, files)
     )
-    columns = (Column("Source"), Column("Module"), Column("Status"))
+    target = "Target" if component == "forms" else "Module"
+    columns = (Column("Source"), Column(target), Column("Status"))
     text = [(row["source"], row["target"], row["status"]) for row in rows]
     if component == "resources":
         columns += (Column("Bytes", numeric=True), Column("Qt path"))

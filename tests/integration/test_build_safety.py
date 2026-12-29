@@ -1167,6 +1167,46 @@ def test_archive_writer_failure_cleans_actual_temporary_zip(root, monkeypatch):
     assert archive.read_bytes() == previous
 
 
+def test_asset_glob_ignores_builds_and_archives_across_rebuilds(root):
+    settings = '[tool.qgsmith.build]\noutput="."\n'
+    old_build = BuildDirectory(configure(root, settings))
+    old_build.build()
+    default_archive = PluginPackager(configure(root)).pack()
+    external_archive = PluginPackager(configure(root)).pack(
+        PackOptions(output=root / "another-dist")
+    )
+    (root / "example.zip").touch()
+    (root / "keep.svg").touch()
+    project = configure(
+        root,
+        '[tool.qgsmith.build]\noutput="generated"\n'
+        'files=[{source="**/*", target="data"}]\n'
+        '[tool.qgsmith.package]\noutput="artifacts"\n',
+    )
+    build = BuildDirectory(project, root / "custom")
+    for folder in ("generated", "custom", "artifacts"):
+        (root / folder).mkdir()
+        (root / folder / "ignore.svg").touch()
+    # Build publication state must be ignored even by an explicit dot glob.
+    project.qgsmith_settings["build"]["files"].append(
+        {"source": ".qgsmith-*", "target": "state"}
+    )
+
+    first, _ = build.build()
+    second, _ = build.build()
+
+    assert first.mapping == second.mapping
+    assert first.mapping[Path("maps/data/keep.svg")] == root / "keep.svg"
+    assert first.mapping[Path("maps/data/example.zip")] == root / "example.zip"
+    assert {default_archive, external_archive}.isdisjoint(first.inputs)
+    assert not any(
+        path.relative_to(root).parts[0]
+        in {"maps", "build", "generated", "custom", "artifacts"}
+        for path in first.mapping.values()
+    )
+    assert not any("state" in path.parts for path in first.mapping)
+
+
 def test_shared_exclusion_matches_zero_or_more_subdirectories(root):
     (root / "__init__.py").unlink()
     source = root / "src/maps"

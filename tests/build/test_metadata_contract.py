@@ -55,6 +55,8 @@ def test_localized_documentation_and_video(project):
     assert general["user_guide"] == "https://example.org/help"
     assert general["video"] == "https://example.org/v"
     assert general["user_guide[ru]"] == "https://example.org/ru"
+    assert "author[ru]" not in general
+    assert "email[ru]" not in general
 
 
 @pytest.mark.parametrize(
@@ -94,12 +96,16 @@ def test_invalid_bounds(spec):
         ("category", 3),
         ("urls", {"ru": {"Typo": "https://example.org"}}),
         ("locales", {"ru": {"urls": {}}}),
+        ("locales", {"ru": {"authors": {"name": "Карты"}}}),
+        ("locales", {"ru": {"authors": []}}),
+        ("locales", {"ru": {"authors": [{"email": "two\nlines"}]}}),
         ("checks", {"ignore": ["typo"]}),
         ("icon", "../secret"),
         ("icon", "missing.svg"),
         ("requires-plugins", ["Maps>=1"]),
         ("requires-plugins", ["Maps==invalid"]),
         ("has-server-interface", "true"),
+        ("experimental", "false"),
         ("supports-qt6", "true"),
     ],
 )

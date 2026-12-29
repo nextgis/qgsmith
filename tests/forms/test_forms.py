@@ -54,6 +54,94 @@ def run(*args):
     return CliRunner().invoke(app, list(args))
 
 
+def test_copy_mode_preserves_bytes_without_generation(project, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Copy mode must not invoke pyuic")
+
+    monkeypatch.setattr("qgsmith.features.forms.compiler.generate", unexpected)
+    Path("pyproject.toml").write_text(
+        CONFIG + 'compile=false\n[tool.qgsmith.i18n]\nexclude=["**/*.ui"]\n'
+    )
+    source = project / "shared/dialogs/panel.ui"
+    original = FORM.replace("\n", "\r\n").encode()
+    source.write_bytes(original)
+    builder = PluginBuilder(ProjectLocator().discover())
+    relative = Path("demo/shared/dialogs/panel.ui")
+    target = Path("build") / relative
+
+    for args in (
+        ("forms", "check"),
+        ("project", "check"),
+        ("i18n", "check", "--release"),
+    ):
+        result = run(*args)
+        assert result.exit_code == 0, result.output
+    assert not target.exists()
+    result = run("forms", "compile", str(source))
+    assert result.exit_code == 0, result.output
+    assert target.read_bytes() == original
+    assert "current" in run("forms", "list").stdout
+    assert not target.with_name("ui_panel.py").exists()
+
+    source.write_bytes(original + b"\n")
+    assert "outdated" in run("forms", "list").stdout
+    result = run("project", "build")
+    assert result.exit_code == 0, result.output
+    assert target.read_bytes() == source.read_bytes()
+    assert "current" in run("forms", "list").stdout
+    builder.verify_translations(Path("build"))
+    target.write_bytes(original)
+    with pytest.raises(ValueError, match="Missing or outdated form"):
+        builder.verify_translations(Path("build"))
+
+
+@pytest.mark.parametrize(
+    ("config", "error"),
+    [
+        ('compile="false"', "forms.compile must be a boolean"),
+        ('compile=false\nfilename="ui_{stem}.py"', "Expected a .ui filename"),
+        ('compile=false\nfilename="../{stem}.ui"', "Invalid forms.filename"),
+    ],
+)
+def test_invalid_form_settings(project, config, error):
+    Path("pyproject.toml").write_text(CONFIG + config + "\n")
+    with pytest.raises(BuildError, match=error):
+        PluginBuilder(ProjectLocator().discover()).build()
+
+
+def test_copy_mode_preflight_rejects_output_collision(project):
+    source = project / "shared/dialogs/panel.ui"
+    Path("pyproject.toml").write_text(
+        CONFIG + "compile=false\n[[tool.qgsmith.build.files]]\n"
+        'source="src/demo/__init__.py"\n'
+        'target="shared/dialogs/panel.ui"\n'
+    )
+    result = run("forms", "check")
+    assert result.exit_code == 1 and "Output conflict" in result.output
+    assert source.read_text() == FORM
+    assert not Path("build").exists()
+
+
+def test_copy_mode_validates_designer_file_and_uses_configured_target(project):
+    (project / "shared/dialogs/panel.ui").unlink()
+    Path("pyproject.toml").write_text(
+        CONFIG.replace("src/demo/**/*.ui", "widgets/main-panel.ui")
+        + 'compile=false\noutput="dialogs"\nfilename="copy-{stem}.ui"\n'
+    )
+    source = Path("widgets/main-panel.ui")
+    source.parent.mkdir()
+    source.write_text("<ui>")
+    result = run("forms", "check")
+    assert result.exit_code == 1 and "main-panel.ui" in result.output
+    assert not Path("build").exists()
+
+    source.write_text("<ui><class>Panel</class></ui>")
+    result = run("project", "build")
+    assert result.exit_code == 0, result.output
+    target = Path("build/demo/dialogs/copy-main-panel.ui")
+    assert target.read_bytes() == source.read_bytes()
+
+
 def test_excluded_id_form_blocks_release_and_pack(project):
     Path("pyproject.toml").write_text(
         CONFIG

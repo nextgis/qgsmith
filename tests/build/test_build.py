@@ -191,6 +191,141 @@ def test_build_includes_package_data(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("target", ["assets/", "assets", "."])
+def test_build_glob_keeps_paths_relative_to_static_prefix(tmp_path, target):
+    project = _project(tmp_path)
+    asset_root = project.source_root / "assets"
+    included = ["main.svg", "nested/icons/icon.svg"]
+    for name in [*included, "excluded.svg", ".hidden.svg", "nested/help.txt"]:
+        path = asset_root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+    (asset_root / "directory.svg").mkdir()
+    project.qgsmith_settings["exclude-files"] = ["**/excluded.svg"]
+    project.qgsmith_settings["build"] = {
+        "files": [
+            {"source": "src/my_plugin/assets/**/*.svg", "target": target},
+            {"source": "missing/**/*.svg", "target": target},
+        ]
+    }
+
+    result, output = BuildDirectory(project).build()
+
+    assert {
+        path: source
+        for path, source in result.mapping.items()
+        if source.is_relative_to(asset_root)
+    } == {
+        Path("my-plugin", target, name): asset_root / name for name in included
+    }
+    for name in included:
+        assert (output / "my-plugin" / target / name).read_text() == name
+
+
+def test_build_glob_base_stops_at_first_wildcard_component(tmp_path):
+    project = _project(tmp_path)
+    source = tmp_path / "assets/set-a/deep/icons/i1.svg"
+    source.parent.mkdir(parents=True)
+    source.touch()
+    project.qgsmith_settings["build"] = {
+        "files": [
+            {"source": "assets/set-?/**/icons/i[0-9].svg", "target": "images"}
+        ]
+    }
+
+    result = PluginBuilder(project).build()
+
+    assert (
+        result.mapping[Path("my-plugin/images/set-a/deep/icons/i1.svg")]
+        == source
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "error"),
+    [
+        ("../**/*.svg", "assets", "build.files.source"),
+        ("assets/*.svg", "../assets", "build.files.target"),
+        ("assets/*.svg", "*/assets", "build.files.target"),
+        ("assets/icon.svg", ".", "source and target must name files"),
+        ("assets/missing.svg", "assets/icon.svg", "missing build input"),
+    ],
+)
+def test_build_rejects_invalid_asset_paths(tmp_path, source, target, error):
+    project = _project(tmp_path)
+    project.qgsmith_settings["build"] = {
+        "files": [{"source": source, "target": target}]
+    }
+
+    with pytest.raises(BuildError, match=error):
+        BuildDirectory(project).build()
+    assert not (tmp_path / "build").exists()
+
+
+@pytest.mark.parametrize(
+    ("pattern", "target", "files", "conflict"),
+    [
+        ("assets/*.svg", ".", ["one.svg"], "one.svg"),
+        ("assets/**/*.svg", ".", ["one.svg/child.svg"], "one.svg/child.svg"),
+        ("assets/*.txt", ".", ["metadata.txt"], "metadata.txt"),
+    ],
+)
+def test_build_glob_rejects_conflicting_outputs(
+    tmp_path, pattern, target, files, conflict
+):
+    project = _project(tmp_path)
+    (tmp_path / "literal.svg").touch()
+    for name in files:
+        path = tmp_path / "assets" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    project.qgsmith_settings["build"] = {
+        "files": [
+            {"source": "literal.svg", "target": "ONE.svg"},
+            {"source": pattern, "target": target},
+        ]
+    }
+
+    with pytest.raises(BuildError, match=f"Output conflict .*{conflict}"):
+        BuildDirectory(project).build()
+    assert not (tmp_path / "build").exists()
+
+
+def test_build_glob_never_follows_links(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    project = _project(root)
+    assets = root / "assets"
+    assets.mkdir()
+    original = assets / "original.svg"
+    original.touch()
+    external = tmp_path / "elsewhere"
+    external.mkdir()
+    (external / "external.svg").touch()
+    try:
+        (assets / "cycle").symlink_to(root, target_is_directory=True)
+        (assets / "outside").symlink_to(external, target_is_directory=True)
+        (assets / "linked.svg").symlink_to(original)
+    except OSError:
+        pytest.skip("Symlinks unavailable")
+    (assets / "hard.svg").hardlink_to(external / "external.svg")
+    project.qgsmith_settings["build"] = {
+        "files": [
+            {"source": "assets/**", "target": "data"},
+            {"source": "assets/outside/*.svg", "target": "data"},
+            {"source": "assets/*/external.svg", "target": "data"},
+        ]
+    }
+
+    result = PluginBuilder(project).build()
+
+    assert {
+        source
+        for source in result.mapping.values()
+        if source.is_relative_to(assets)
+    } == {original}
+
+
 def test_build_collision_reports_both_sources_and_preserves_output(tmp_path):
     project = _project(tmp_path)
     output = BuildDirectory(project).build()[1] / "my-plugin"

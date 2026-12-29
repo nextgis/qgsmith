@@ -17,7 +17,12 @@ from qgsmith.features.resources.compiler import collections
 
 from .configuration import ConfigurationCache, ConfigurationError, QgisTarget
 from .context import ProjectContext
-from .metadata import MetadataError, original_fields, single_line
+from .metadata import (
+    MetadataError,
+    author_fields,
+    original_fields,
+    single_line,
+)
 
 
 @dataclass(frozen=True)
@@ -122,15 +127,7 @@ def _metadata(
             result[key] = single_line(settings[key], key)
 
     if "authors" in project.project_settings:
-        authors = project.project_settings["authors"]
-        if (
-            not isinstance(authors, list)
-            or not authors
-            or not isinstance(authors[0], dict)
-        ):
-            raise MetadataError("Expected project.authors")
-        result["author"] = single_line(authors[0].get("name"), "authors.name")
-        result["email"] = single_line(authors[0].get("email"), "authors.email")
+        result.update(author_fields(project.project_settings["authors"]))
 
     if version is not None:
         result["experimental"] = Version(version).is_prerelease

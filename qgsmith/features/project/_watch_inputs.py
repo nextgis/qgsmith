@@ -8,8 +8,9 @@ from stat import S_IFDIR, S_IFMT
 
 from tomlkit.exceptions import TOMLKitError
 
+from qgsmith.features.build._asset_globs import AssetGlobs
 from qgsmith.features.build.builder import PluginBuilder
-from qgsmith.features.forms.compiler import runtime_directory
+from qgsmith.features.forms.compiler import forms_compile, runtime_directory
 from qgsmith.features.i18n.config import project_config
 from qgsmith.features.i18n.setup import FILES, RECEIPT
 from qgsmith.features.resources.compiler import qrc_watch_paths
@@ -171,23 +172,27 @@ class WatchInputs:
                 yield path
 
     def _declared_paths(self) -> Iterator[Path]:
-        project = self._project
         yield from self._asset_paths()
-        for path in self._patterns(project.qgsmith_settings.get("forms")):
-            yield path
-            if path.is_file() and path.suffix == ".ui":
-                yield from self._form_dependencies(path)
+        yield from self._form_paths()
         yield from self._resource_paths()
         yield from self._catalog_paths()
+
+    def _form_paths(self) -> Iterator[Path]:
+        project = self._project
+        try:
+            compile_enabled = forms_compile(project)
+        except ValueError:
+            compile_enabled = False  # Build reports invalid settings.
+        for path in self._patterns(project.qgsmith_settings.get("forms")):
+            yield path
+            if compile_enabled and path.is_file() and path.suffix == ".ui":
+                yield from self._form_dependencies(path)
 
     def _asset_paths(self) -> Iterator[Path]:
         project = self._project
         build = project.qgsmith_settings.get("build", {})
         files = build.get("files", []) if isinstance(build, dict) else []
-        if isinstance(files, list):
-            for entry in files:
-                if isinstance(entry, dict):
-                    yield from self._literal(entry.get("source"))
+        yield from self._build_files(files)
         for key in ("readme", "license"):
             value = project.project_settings.get(key)
             if isinstance(value, dict):
@@ -196,6 +201,34 @@ class WatchInputs:
                 yield from self._literal(value)
         yield from self._metadata_paths()
         yield from self._literal(project.qgsmith_settings.get("icon"))
+
+    def _build_files(self, files: object) -> Iterator[Path]:
+        if not isinstance(files, list):
+            return
+        try:
+            globs = AssetGlobs(
+                self._project, self._output, ignored=self._is_build_output
+            )
+        except ValueError:
+            globs = None  # Literal inputs are still useful for recovery.
+        for entry in files:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                yield from self._build_file_paths(entry.get("source"), globs)
+            except (ValueError, OSError):
+                pass  # Keep watching the other inputs when a pattern fails.
+
+    def _build_file_paths(
+        self, value: object, globs: AssetGlobs | None
+    ) -> Iterator[Path]:
+        source = relative_path(value, "build.files.source")
+        if not source.parts:
+            return
+        if AssetGlobs.base(source) == source:
+            yield self._project.root / source
+        elif globs is not None:
+            yield from globs.files(source)
 
     def _metadata_paths(self) -> Iterator[Path]:
         settings = self._project.qgsmith_settings

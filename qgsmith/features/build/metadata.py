@@ -14,6 +14,7 @@ from qgsmith.features.project.metadata import (
     TEXT_FIELDS,
     URL_FIELDS,
     MetadataError,
+    author_fields,
     metadata_file,
     original_fields,
     single_line,
@@ -28,6 +29,7 @@ from .versions import (
 
 CATEGORIES = ("Database", "Mesh", "Raster", "Vector", "Web")
 FLAGS = {
+    "experimental": "experimental",
     "has-processing-provider": "hasProcessingProvider",
     "has-server-interface": "server",
     "deprecated": "deprecated",
@@ -35,7 +37,9 @@ FLAGS = {
 }
 
 
-def _locales(project: ProjectContext, translations: dict) -> dict[str, str]:
+def _locales(
+    project: ProjectContext, translations: dict, authors: dict[str, str]
+) -> dict[str, str]:
     inline = project.qgsmith_settings.get("locales", {})
     if not isinstance(inline, dict):
         raise MetadataError("locales must be a table")
@@ -49,6 +53,8 @@ def _locales(project: ProjectContext, translations: dict) -> dict[str, str]:
         fields = _locale_fields(project.root, translations.get(locale, {}))
         fields.update(_locale_fields(project.root, inline.get(locale, {})))
         fields.update(_localized_urls(urls.get(locale, {})))
+        if authors.keys() & fields.keys():
+            fields = {**authors, **fields}
         for field, text in fields.items():
             result[f"{field}[{locale}]"] = text
     return result
@@ -56,10 +62,14 @@ def _locales(project: ProjectContext, translations: dict) -> dict[str, str]:
 
 def _locale_fields(root: Path, values: dict) -> dict[str, str]:
     if not isinstance(values, dict) or set(values) - TEXT_FIELDS.keys() - {
+        "authors",
         "keywords",
     }:
         raise MetadataError("Invalid localized metadata fields")
-    return translated_fields(root, values)
+    fields = translated_fields(root, values)
+    if "authors" in values:
+        fields.update(author_fields(values["authors"], partial=True))
+    return fields
 
 
 def _localized_urls(urls: dict) -> dict[str, str]:
@@ -117,23 +127,20 @@ class MetadataRenderer:
         strict: bool = False,
         warn: Callable[[str], None] | None = None,
     ) -> str:
-        """Render metadata; strict mode promotes unsuppressed warnings."""
+        """Render metadata, inheriting missing localized author fields.
+
+        An explicit experimental flag overrides the version-derived default.
+        Strict mode promotes unsuppressed warnings to errors.
+        """
         settings = project.qgsmith_settings
         data = project.project_settings
         minimum, maximum = qgis_bounds(settings.get("requires-qgis", ""))
         version = plugin_version(data.get("version", ""))
-        authors = data.get("authors")
-        if (
-            not isinstance(authors, list)
-            or not authors
-            or not isinstance(authors[0], dict)
-        ):
-            raise MetadataError("Expected project.authors")
+        authors = author_fields(data.get("authors"))
         lines = {
             "version": version,
             "experimental": str(Version(version).is_prerelease),
-            "author": single_line(authors[0].get("name"), "authors.name"),
-            "email": single_line(authors[0].get("email"), "authors.email"),
+            **authors,
             "qgisMinimumVersion": minimum,
             "qgisMaximumVersion": maximum,
         }
@@ -166,7 +173,7 @@ class MetadataRenderer:
                 if not isinstance(settings[key], bool):
                     raise MetadataError(f"{key} must be a boolean")
                 lines[field] = str(settings[key])
-        lines.update(_locales(project, translations or {}))
+        lines.update(_locales(project, translations or {}, authors))
         return self._serialize(lines)
 
     @staticmethod

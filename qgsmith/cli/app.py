@@ -17,6 +17,7 @@ from qgsmith.cli.commands import (
     profile,
     project,
     project_check,
+    project_migrate,
     project_watch,
     qgis,
     qgis_processes,
@@ -116,6 +117,7 @@ _group(
             "qgsmith project create maps --template processing --layout src "
             "--no-input --no-setup",
         ),
+        ("migrate", project_migrate.migrate, "migrate --dry-run"),
         ("setup", project.initialize_project, "setup --profile default"),
         ("info", project.info_project, "info --json"),
         ("check", project_check.check_project, "check --strict --json"),

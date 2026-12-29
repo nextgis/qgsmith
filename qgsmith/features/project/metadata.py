@@ -39,6 +39,25 @@ def single_line(value: Any, key: str) -> str:
     return value.strip()
 
 
+def author_fields(authors: object, *, partial: bool = False) -> dict[str, str]:
+    """Map the first author to QGIS fields, allowing partial locale entries."""
+    key = "localized authors" if partial else "project.authors"
+    if (
+        not isinstance(authors, list)
+        or not authors
+        or not isinstance(authors[0], dict)
+    ):
+        raise MetadataError(f"Expected {key}")
+    author = authors[0]
+    fields = {}
+    for member, field in (("name", "author"), ("email", "email")):
+        if not partial or member in author:
+            fields[field] = single_line(author.get(member), f"{key}.{member}")
+    if not fields:
+        raise MetadataError(f"Expected name or email in {key}")
+    return fields
+
+
 def metadata_file(root: Path, value: str, key: str) -> Path:
     """Resolve an existing metadata input relative to the project root."""
     path = Path(single_line(value, key))

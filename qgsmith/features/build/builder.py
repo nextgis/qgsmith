@@ -14,6 +14,8 @@ from qgsmith.features.forms.compiler import (
     compile_targets,
     form_compiler,
     form_targets,
+    forms_compile,
+    read_form,
     runtime_directory,
 )
 from qgsmith.features.forms.generator import prepare
@@ -31,10 +33,9 @@ from qgsmith.features.project.paths import matches, output_path, relative_path
 from qgsmith.features.project.targets import TargetIndex
 from qgsmith.features.resources.compiler import Collection, collections
 
+from ._asset_globs import EXCLUDED_DIRECTORIES, AssetGlobs
 from ._generation import Generation, GeneratorInputs
 from .metadata import MetadataRenderer, icon_path
-
-_EXCLUDED_DIRECTORIES = {".git", ".venv", "venv", "__pycache__", ".qgsmith"}
 
 
 class BuildError(RuntimeError):
@@ -120,7 +121,8 @@ class PluginBuilder:
         self.check_entrypoint(mapping)
         metadata_path = root / "metadata.txt"
         inputs = self.component_inputs(mapping, forms, resources)
-        if generation is not None:
+        compile_enabled = forms_compile(self._project)
+        if generation is not None and compile_enabled:
             runtime_inputs = {
                 form: self.form_runtime(form) | self.form_references(form)
                 for _, form in forms
@@ -132,6 +134,11 @@ class PluginBuilder:
             runtime_inputs = {}
         if check_inputs is not None:
             check_inputs(frozenset(inputs))
+        if not compile_enabled:
+            for path, form in forms:
+                read_form(form)
+                mapping[root / path] = form
+            forms = []
         delivery = analyze_delivery(self._project, output=output)
         inputs.update(delivery.analysis.inputs)
         if check_inputs is not None:
@@ -153,12 +160,16 @@ class PluginBuilder:
         metadata = self._metadata.render(
             self._project, delivery.localized_metadata, strict=strict
         )
-        modules = self.compile_forms(
-            forms,
-            resources,
-            delivery.analysis.forms,
-            generation,
-            runtime_inputs,
+        modules = (
+            self.compile_forms(
+                forms,
+                resources,
+                delivery.analysis.forms,
+                generation,
+                runtime_inputs,
+            )
+            if compile_enabled
+            else {}
         )
         modules.update(
             {
@@ -188,12 +199,13 @@ class PluginBuilder:
         """Plan forms and resources in the same namespace as plugin files."""
         root = Path(self._project.package_name)
         mapping, index = self.source_targets(output)
-        forms = form_targets(self._project)
+        forms = form_targets(self._project, output)
         resources = collections(self._project)
         if output is not None:
             self.check_resource_inputs(output / root, resources)
+        compile_enabled = forms_compile(self._project)
         for path, form in forms:
-            index.add(root / path, str(form))
+            index.add(root / path, str(form), repeat=not compile_enabled)
         for resource in resources:
             index.add(root / resource.target, resource.origin)
         index.add(root / "metadata.txt", "generated QGIS metadata")
@@ -407,16 +419,29 @@ class PluginBuilder:
     def verify_translations(self, root: Path) -> None:
         delivery, expected = self.translations(release=True)
         collections_in_project = collections(self._project)
-        forms = compile_targets(
-            self._project,
-            form_targets(self._project),
-            delivery.analysis.forms,
-            resources=collections_in_project,
-        )
-        for path, code in forms.items():
-            target = root / path
-            if not target.is_file() or target.read_text("utf-8") != code:
-                raise ValueError(f"Missing or outdated form: {path}")
+        targets = form_targets(self._project)
+        if forms_compile(self._project):
+            forms = compile_targets(
+                self._project,
+                targets,
+                delivery.analysis.forms,
+                resources=collections_in_project,
+            )
+            for path, code in forms.items():
+                target = root / path
+                if not target.is_file() or target.read_text("utf-8") != code:
+                    raise ValueError(f"Missing or outdated form: {path}")
+            form_paths = forms.keys()
+        else:
+            package = Path(self._project.name)
+            copied = {package / path: form for path, form in targets}
+            for path, form in copied.items():
+                target = root / path
+                if not target.is_file() or target.read_bytes() != read_form(
+                    form
+                ):
+                    raise ValueError(f"Missing or outdated form: {path}")
+            form_paths = copied.keys()
         plugin = root / self._project.name
         manifest = plugin / "i18n/catalogs.json"
         if (
@@ -441,7 +466,7 @@ class PluginBuilder:
             Path(self._project.name) / resource.target
             for resource in collections_in_project
         }
-        allowed = set(sources) | set(expected) | resources | set(forms)
+        allowed = set(sources) | set(expected) | resources | form_paths
         for path in plugin.rglob("*"):
             if (
                 path.suffix in {".py", ".ui", ".qm"}
@@ -471,7 +496,7 @@ class PluginBuilder:
     ) -> tuple[dict[Path, Path], TargetIndex]:
         """Plan copied payload files without running generators or writing."""
         root = Path(self._project.name)
-        data = self._data()
+        data = list(self._data(output))
         data.extend(self._project_file("readme"))
         data.extend(self._project_file("license"))
         if "icon" in self._project.qgsmith_settings:
@@ -516,7 +541,7 @@ class PluginBuilder:
         return sorted(
             name
             for name in names
-            if name not in _EXCLUDED_DIRECTORIES
+            if name not in EXCLUDED_DIRECTORIES
             and folder / name not in outputs
             and not self._project.is_build_package(folder / name)
         )
@@ -538,7 +563,7 @@ class PluginBuilder:
                 raise ValueError(f"Invalid Python source: {path}")
             yield path.relative_to(source_root), path
 
-    def _data(self) -> list[tuple[Path, Path]]:
+    def _data(self, output: Path | None) -> Iterator[tuple[Path, Path]]:
         if "package-data" in self._project.qgsmith_settings:
             raise ValueError(
                 "Obsolete package-data; use build.files with source and target"
@@ -546,12 +571,29 @@ class PluginBuilder:
         items = self._project.settings("build").get("files", [])
         if not isinstance(items, list):
             raise ValueError("build.files must be an array of tables")
-        result = []
+        globs = None
         for item in items:
             source, target = self._data_paths(item)
-            if not (self._excluded(source) or self._excluded(target)):
-                result.append((target, self._input(source)))
-        return result
+            if self._excluded(source) or self._excluded(target):
+                continue
+            base = AssetGlobs.base(source)
+            if base == source:
+                yield target, self._input(source)
+                continue
+            if globs is None:
+                globs = AssetGlobs(self._project, output)
+            yield from self._glob_targets(globs, source, target, base)
+
+    def _glob_targets(
+        self, globs: AssetGlobs, source: Path, target: Path, base: Path
+    ) -> Iterator[tuple[Path, Path]]:
+        base = self._project.root / base
+        for path in globs.files(source):
+            destination = target / path.relative_to(base)
+            yield (
+                output_path(destination.as_posix(), "build.files.target"),
+                path,
+            )
 
     @staticmethod
     def _data_paths(item: object) -> tuple[Path, Path]:
@@ -561,7 +603,9 @@ class PluginBuilder:
             )
         source = relative_path(item["source"], "build.files.source")
         target = output_path(item["target"], "build.files.target")
-        if not source.parts or not target.parts:
+        if not source.parts or (
+            not target.parts and AssetGlobs.base(source) == source
+        ):
             raise ValueError("build.files source and target must name files")
         return source, target
 
@@ -588,6 +632,6 @@ class PluginBuilder:
     @staticmethod
     def _excluded(path: Path) -> bool:
         return (
-            bool(_EXCLUDED_DIRECTORIES.intersection(path.parts))
+            bool(EXCLUDED_DIRECTORIES.intersection(path.parts))
             or path.suffix == ".pyc"
         )

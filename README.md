@@ -85,9 +85,26 @@ qgsmith project check
 qgsmith package build
 ```
 
-The ZIP is in `dist/`. For an existing plugin, run `qgsmith project setup`
-from its project directory. Use `qgsmith --help` to list command groups
+The ZIP is in `dist/`. Use `qgsmith --help` to list command groups
 and `qgsmith project create --help` to explore templates and layouts.
+
+## Migrating an existing plugin
+
+Run these commands from the repository root of the plugin:
+
+```bash
+qgsmith project migrate --dry-run
+qgsmith project migrate
+qgsmith project check
+```
+
+The wizard imports `metadata.txt`, NextGIS setup, `pb_tool.cfg` and
+qgis-plugin-ci settings. It previews additions and replacements of obsolete
+qgsmith keys in `pyproject.toml`. If several configurations are present,
+choose one. Removing old files requires separate confirmation. Keep them
+until you have checked the build if other tools still use them.
+
+See [migration options and limitations](docs/index.md#migrating-an-existing-plugin).
 
 ## Which QGIS will run?
 

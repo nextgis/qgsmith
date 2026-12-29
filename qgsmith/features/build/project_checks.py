@@ -6,7 +6,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree
 
-from qgsmith.features.forms.compiler import compile_targets, form_targets
+from qgsmith.features.forms.compiler import (
+    compile_targets,
+    form_targets,
+    forms_compile,
+    read_form,
+)
 from qgsmith.features.i18n.catalogs.project import analyze
 from qgsmith.features.i18n.compilation.compiler import Delivery
 from qgsmith.features.i18n.model import Analysis
@@ -135,7 +140,9 @@ class ProjectCheck:
                 warn=lambda reason: metadata.report(reason, warning=True),
             )
         with stage("Checking forms"):
-            forms = self._forms(index, resources, analysis, forms_check)
+            forms = self._forms(
+                output, index, resources, analysis, forms_check
+            )
         if mapping is not None:
             with structure.capture():
                 try:
@@ -210,6 +217,7 @@ class ProjectCheck:
 
     def _forms(
         self,
+        output: Path | None,
         index: TargetIndex,
         resources: list[Collection] | None,
         analysis: Analysis,
@@ -218,18 +226,23 @@ class ProjectCheck:
         project = self._project
         forms = []
         with check.capture():
-            forms = form_targets(project)
-            if forms and resources is None:
+            forms = form_targets(project, output)
+            compile_enabled = forms_compile(project)
+            if compile_enabled and forms and resources is None:
                 check.skip("Resource references could not be fully verified")
             root = Path(project.package_name)
             for path, source in forms:
-                index.add(root / path, str(source))
-            compile_targets(
-                project,
-                forms,
-                analysis.forms if analysis.complete else None,
-                resources=resources or [],
-            )
+                index.add(root / path, str(source), repeat=not compile_enabled)
+            if compile_enabled:
+                compile_targets(
+                    project,
+                    forms,
+                    analysis.forms if analysis.complete else None,
+                    resources=resources or [],
+                )
+            else:
+                for _, source in forms:
+                    read_form(source)
         return forms
 
     def _translations(

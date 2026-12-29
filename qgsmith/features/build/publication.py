@@ -247,8 +247,14 @@ class BuildPublication:
         for path in targets:
             self._prepare(path, b"", owned, resolved)
 
-    def target_status(self, target: Path, fingerprint: str | None) -> str:
-        """Describe whether a verified output matches its generator inputs."""
+    def target_status(
+        self,
+        target: Path,
+        fingerprint: str | None,
+        *,
+        expected: bytes | None = None,
+    ) -> str:
+        """Compare a verified output with its generator key or copied bytes."""
         path = self._target(target)
         if not path.exists():
             return "missing"
@@ -258,13 +264,17 @@ class BuildPublication:
         if self.pending.is_dir():
             self._inspect_pending(owned)
         identity = owned.get(target)
-        if identity is None or not identity.matches(path, path.read_bytes()):
+        if identity is None:
             return "unmanaged"
-        if (
-            fingerprint is not None
-            and not self.pending.exists()
-            and self._fingerprints(original).get(target) == fingerprint
-        ):
+        actual = path.read_bytes()
+        if not identity.matches(path, actual):
+            return "unmanaged"
+        if self.pending.exists():
+            return "outdated"
+        if expected is not None:
+            return "current" if actual == expected else "outdated"
+        recorded = self._fingerprints(original).get(target)
+        if fingerprint is not None and recorded == fingerprint:
             return "current"
         return "outdated"
 

@@ -57,6 +57,90 @@ without launching QGIS. `project check` checks the configuration, package
 structure, metadata, Python syntax, forms, resources and translations without
 writing build outputs. Use `--strict` to treat warnings as errors.
 
+### Migrating an existing plugin
+
+Start in the directory that should contain `pyproject.toml`, or select it
+with `--project`. No existing `pyproject.toml` is required. Inspect the
+proposed additions before applying them:
+
+```bash
+qgsmith project migrate --dry-run
+qgsmith project migrate
+qgsmith project check
+qgsmith package build
+```
+
+The command reads QGIS metadata from the plugin directory. Use `--source`
+with a path relative to the working directory if several plugins are present.
+It imports the display name, version, author, QGIS compatibility, descriptions,
+URLs, tags, flags, dependencies and supported translations. Existing TOML
+values take precedence. Review warnings for settings that need manual work.
+
+Before writing, `project migrate` compares the original `[general]` values
+with the metadata generated from the proposed TOML. Changed or missing
+values block cleanup. The comparison ignores surrounding whitespace,
+equivalent boolean spellings and spaces between tags.
+
+Set `tool.qgsmith.experimental` to override the prerelease flag inferred
+from the project version. Localized authors use the same structure as
+`project.authors`. For example, to change just the Russian contact address:
+
+```toml
+[project]
+authors = [{ name = "Maps Team", email = "maps@example.org" }]
+
+[tool.qgsmith.locales.ru]
+authors = [{ email = "ru@example.org" }]
+```
+
+This generates `author[ru]=Maps Team` and `email[ru]=ru@example.org`.
+Changing the primary name also updates the inherited name. A localized
+name alone inherits the primary email address. QGIS metadata uses the
+first author in each list.
+
+If multiple configurations are detected, choose one interactively or pass
+`--from`. The selected configuration is read alongside `metadata.txt`:
+
+| `--from` | Input and scope |
+| --- | --- |
+| `metadata` | Only `metadata.txt` |
+| `nextgis-setup` | `[tool.qgspb]` and early `[tool.qgsmith]`: package data, forms, resources, exclusions and TS catalogs. Metadata can already be in TOML. |
+| `pb_tool` | `pb_tool.cfg`: package name, forms, resources, extras, exclusions and translation catalogs |
+| `qgis-plugin-ci` | A single qgis-plugin-ci configuration: plugin source, project slug and translation languages |
+| `.qgis-plugin-ci`, `setup.cfg`, `pyproject.toml` | Choose a specific YAML file, `[qgis-plugin-ci]` section or `[tool.qgis-plugin-ci]` table |
+
+For NextGIS projects, applying the plan replaces the listed obsolete
+`tool.qgsmith` keys. The wizard never runs `setup.py`. It offers to remove
+recognized NextGIS builder scripts and `tool.qgspb` separately after saving.
+Translation errors allow migration but block cleanup and can prevent a build.
+Run `qgsmith i18n check` for details.
+
+In `build.files`, a glob source such as `src/maps/icons/**/*.svg` with
+`target = "icons"` preserves subdirectories under `src/maps/icons/`.
+Use `target = "."` for the package root. Empty matches are allowed.
+For a literal source, the target remains a filename.
+
+For automation, `--yes` applies the plan and skips optional cleanup.
+`--json` and `--no-input` disable prompts. For example:
+
+```bash
+qgsmith --project ./maps project migrate --from pb_tool --dry-run --json
+qgsmith --project ./maps project migrate --from pb_tool --yes
+```
+
+After saving, the wizard offers to remove the selected legacy settings and
+the imported `metadata.txt`. It lists the affected files and sections first.
+Decline if you still load the plugin directly from source or use the old CI
+workflow. qgsmith generates `metadata.txt` in the build output. If metadata
+or component planning fails, cleanup is disabled. You can repeat migration
+after correcting the project.
+
+Compare the ZIP contents before releasing. qgsmith discovers Python modules
+recursively; pb_tool's Python allowlist, extra directories and Sphinx build
+may need manual adjustments. Review the installed package name and catalog
+paths. CI publishing, Transifex, security exemptions and custom Qt commands
+are not imported.
+
 ### Selecting and running QGIS
 
 `qgsmith qgis list` numbers native and Flatpak installations of QGIS and
@@ -181,6 +265,18 @@ without applying them, including changes to the Python wrapper's permissions
 when needed. `tools check vscode` requires an executable interpreter on POSIX.
 Diffs for `gitignore` use the upstream templates; neither preview installs
 hooks. Pass `--qgis` to a VS Code diff if runtime selection is ambiguous.
+
+For plugins that load forms at runtime, keep `.ui` files in the forms
+section and disable Python generation:
+
+```toml
+[tool.qgsmith.forms]
+files = ["src/maps/ui/**/*.ui"]
+compile = false
+```
+
+The build copies each form at its package-relative path. By default,
+`compile = true` generates Python modules.
 
 `forms list` and `resources list` show configured inputs, generated module
 paths and build status. Status compares the build receipt with fingerprints

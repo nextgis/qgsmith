@@ -294,6 +294,42 @@ def test_qgis_submission(tmp_path, artifact, monkeypatch, final):
     assert headers["Authorization"] == "Bearer test"
 
 
+@pytest.mark.parametrize(
+    ("version", "experimental"), [("1.0", True), ("1.0rc1", False)]
+)
+def test_qgis_submission_uses_packaged_experimental_flag(
+    tmp_path, monkeypatch, version, experimental
+):
+    from unittest.mock import Mock
+
+    from qgsmith.features.package.packager import PluginPackager
+    from qgsmith.features.package.publishing import qgis
+    from qgsmith.features.package.validation.check import check
+
+    pytest.importorskip("bandit")
+    pytest.importorskip("detect_secrets")
+    project = _project(tmp_path)
+    project.project_settings["version"] = version
+    project.qgsmith_settings["experimental"] = experimental
+    (project.source_root / "plugin.py").write_text("value = 1\n")
+    archive = PluginPackager(project).pack()
+    artifact = check(project, archive)
+    assert artifact.experimental is experimental
+
+    request = Mock(side_effect=[200, 404, 302, 200])
+    monkeypatch.setattr(qgis, "_request", request)
+    monkeypatch.setenv("QGIS_PLUGIN_TOKEN", "test")
+    upload = qgis.prepare_qgis(artifact)
+    assert upload is not None
+    upload()
+    body = request.call_args_list[2].args[1]
+    field = b'name="experimental"'
+    if experimental:
+        assert field + b"\r\n\r\ntrue\r\n" in body
+    else:
+        assert field not in body
+
+
 def test_offline_cli(tmp_path, monkeypatch):
     pytest.importorskip("bandit")
     from typer.testing import CliRunner

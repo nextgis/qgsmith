@@ -206,6 +206,52 @@ def test_watch_debounces_and_does_not_observe_publication(
         next(batches)
 
 
+def test_watch_updates_glob_matches_and_ignores_outputs(project, monkeypatch):
+    config = project.root / "pyproject.toml"
+    with config.open("a") as stream:
+        stream.write(
+            '\n[[tool.qgsmith.build.files]]\nsource = "**/*.svg"\n'
+            'target = "assets"\n'
+        )
+    project = ProjectLocator().at(project.root)
+    output = project.root / "custom"
+    added = project.root / "icons/deep/logo.svg"
+    artifact = output / "maps/assets/icons/deep/logo.svg"
+
+    def add():
+        added.parent.mkdir(parents=True)
+        added.write_text("first")
+
+    _polls(
+        monkeypatch,
+        [
+            add,
+            *([_idle] * 8),
+            lambda: added.write_text("second"),
+            *([_idle] * 8),
+            added.unlink,
+            *([_idle] * 16),
+        ],
+    )
+    observer = watch.ProjectWatch(project, output)
+    batches = observer.changes()
+
+    assert next(batches) == ()
+    assert observer.build(()).error is None
+    assert not artifact.exists()
+    for text in ("first", "second"):
+        batch = next(batches)
+        assert batch == (added,)
+        assert observer.build(batch).error is None
+        assert artifact.read_text() == text
+    batch = next(batches)
+    assert batch == (added,)
+    assert observer.build(batch).error is None
+    assert not artifact.exists()
+    with pytest.raises(KeyboardInterrupt):
+        next(batches)
+
+
 @pytest.mark.skipif(
     not shutil.which("rcc"), reason="Qt resource compiler required"
 )
@@ -305,6 +351,53 @@ def test_watch_replans_after_configuration_and_form_errors(
     assert failure.package is None and "panel.ui" in failure.error
     assert observer.build(next(batches)).package == root / "generated/maps"
     assert (root / "generated/maps/ui_panel.py").exists()
+
+
+def test_watch_updates_copied_forms_without_watching_compiler_dependencies(
+    project, monkeypatch
+):
+    root = project.root
+    forms = root / "panels"
+    forms.mkdir()
+    form = forms / "main-panel.ui"
+    reference = forms / "unmanaged.qrc"
+    content = (
+        "<ui><class>Panel</class><resources>"
+        '<include location="unmanaged.qrc"/>'
+        "</resources></ui>"
+    )
+    form.write_text(content)
+    with (root / "pyproject.toml").open("a") as stream:
+        stream.write(
+            '\n[tool.qgsmith.forms]\ncompile=false\nfiles=["panels/*.ui"]\n'
+        )
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Copy mode must not invoke pyuic")
+
+    monkeypatch.setattr("qgsmith.features.forms.compiler.generate", unexpected)
+    _polls(
+        monkeypatch,
+        [
+            reference.touch,
+            *([_idle] * 5),
+            lambda: form.write_text(content.replace("Panel", "NewPanel")),
+            *([_idle] * 5),
+            form.unlink,
+            *([_idle] * 5),
+        ],
+    )
+    observer = watch.ProjectWatch(ProjectLocator().at(root))
+    batches = observer.changes()
+    assert observer.build(next(batches)).error is None
+    copied = root / "build/maps/panels/main-panel.ui"
+    assert copied.read_text() == content
+    assert next(batches) == (form,)
+    assert observer.build((form,)).error is None
+    assert copied.read_bytes() == form.read_bytes()
+    assert next(batches) == (form,)
+    assert observer.build((form,)).error is None
+    assert not copied.exists()
 
 
 @pytest.mark.skipif(

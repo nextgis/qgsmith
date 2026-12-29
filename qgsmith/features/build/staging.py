@@ -6,7 +6,11 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from qgsmith.features.forms.compiler import compile_targets
+from qgsmith.features.forms.compiler import (
+    compile_targets,
+    forms_compile,
+    read_form,
+)
 from qgsmith.features.i18n.catalogs.project import analyze
 from qgsmith.features.i18n.compilation.compiler import (
     Artifact,
@@ -34,7 +38,7 @@ def stage_forms(
 
 @dataclass(frozen=True)
 class ComponentBuild:
-    """Inspect, verify or publish the shared build's Qt modules only."""
+    """Inspect, verify or publish the shared build's Qt components only."""
 
     project: ProjectContext
 
@@ -65,9 +69,10 @@ class ComponentBuild:
         )
         if not targets:
             return []
+        copy_forms = component == "forms" and not forms_compile(project)
         extracted = set()
         runtime = {}
-        if component == "forms":
+        if component == "forms" and not copy_forms:
             extracted, translation_inputs = self._form_analysis(root)
             inputs.update(translation_inputs)
             if write:
@@ -78,34 +83,45 @@ class ComponentBuild:
         publication.check_inputs(inputs)
         reuse = write and publication.has_state()
         generation = (
-            Generation(project, publication, reuse=reuse) if write else None
+            Generation(project, publication, reuse=reuse)
+            if write and not copy_forms
+            else None
         )
         with publication.locked() if reuse else nullcontext():
             publication.check_targets(targets, inputs)
             if generation is not None:
                 generation.check_targets(set(targets), inputs)
-            modules = self._compile(
-                builder,
-                component,
-                selected_forms,
-                resources,
-                selected_resources,
-                extracted,
-                runtime,
-                generation,
-            )
-            if generation is not None:
+            if copy_forms:
+                payload = {
+                    name / path: read_form(source)
+                    for path, source in selected_forms
+                }
+            else:
+                modules = self._compile(
+                    builder,
+                    component,
+                    selected_forms,
+                    resources,
+                    selected_resources,
+                    extracted,
+                    runtime,
+                    generation,
+                )
+                payload = {
+                    path: code.encode() for path, code in modules.items()
+                }
+            if write:
                 with nullcontext() if reuse else publication.locked():
-                    generation.verify_inputs()
+                    if generation is not None:
+                        generation.verify_inputs()
                     publication.publish(
-                        {
-                            path: code.encode()
-                            for path, code in modules.items()
-                        },
+                        payload,
                         inputs=inputs,
-                        fingerprints=generation.fingerprints,
+                        fingerprints=(
+                            generation.fingerprints if generation else None
+                        ),
                     )
-        return [(root / path).relative_to(project.root) for path in modules]
+        return [(root / path).relative_to(project.root) for path in payload]
 
     def _compile(
         self,
@@ -165,6 +181,11 @@ class ComponentBuild:
         if component == "forms":
             if not forms:
                 return []
+            if not forms_compile(project):
+                return [
+                    self._copied_form_row(path, form, publication)
+                    for path, form in forms
+                ]
             extracted, _ = self._form_analysis(root)
             runtime = self._form_inputs(builder, forms)
             return [
@@ -222,6 +243,20 @@ class ComponentBuild:
                 (publication.root / target).relative_to(self.project.root)
             ),
             "status": generation.status(target, **fingerprint),
+        }
+
+    def _copied_form_row(
+        self, path: Path, source: Path, publication: BuildPublication
+    ) -> dict:
+        target = Path(self.project.package_name) / path
+        return {
+            "source": source.relative_to(self.project.root).as_posix(),
+            "target": str(
+                (publication.root / target).relative_to(self.project.root)
+            ),
+            "status": publication.target_status(
+                target, None, expected=source.read_bytes()
+            ),
         }
 
     def _resource_row(

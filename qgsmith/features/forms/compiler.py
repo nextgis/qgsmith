@@ -6,6 +6,7 @@ from xml.etree import ElementTree as ET
 
 from qgsmith.features.i18n.config import domain_for, project_config
 from qgsmith.features.i18n.setup import FILES, RECEIPT, RuntimeReceipt
+from qgsmith.features.i18n.xml import DesignerForm
 from qgsmith.features.project.context import ProjectContext
 from qgsmith.features.project.modules import ModuleLayout
 from qgsmith.features.project.targets import TargetIndex
@@ -88,26 +89,74 @@ def compile_form(
         raise ValueError(f"{form}: {error}") from error
 
 
-def form_targets(project: ProjectContext) -> list[tuple[Path, Path]]:
+def forms_compile(project: ProjectContext) -> bool:
+    """Return whether configured forms generate Python instead of copying."""
+    compile_enabled = project.settings("forms").get("compile", True)
+    if not isinstance(compile_enabled, bool):
+        raise ValueError("forms.compile must be a boolean")
+    return compile_enabled
+
+
+def form_targets(
+    project: ProjectContext, output: Path | None = None
+) -> list[tuple[Path, Path]]:
     """Return package-relative targets and configured Designer inputs."""
-    layout = ModuleLayout(project, "forms", "ui_{stem}.py")
+    compile_enabled = forms_compile(project)
+    layout = (
+        ModuleLayout(project, "forms", "ui_{stem}.py")
+        if compile_enabled
+        else ModuleLayout(project, "forms", "{stem}.ui", suffix=".ui")
+    )
+    package = output / project.package_name if output is not None else None
+
+    def ignored(path: Path) -> bool:
+        return (
+            package is not None
+            and package != project.source_root
+            and (
+                path.is_relative_to(package)
+                or path.resolve().is_relative_to(package)
+            )
+        )
+
     return [
         (layout.target(form.stem, form), form)
-        for form in layout.inputs(".ui", "form")
+        for form in layout.inputs(
+            ".ui",
+            "form",
+            ignored=ignored,
+            allow_empty_globs=not compile_enabled,
+        )
     ]
+
+
+def read_form(form: Path) -> bytes:
+    """Validate a Designer file and return its original, unprocessed bytes."""
+    try:
+        data = form.read_bytes()
+        if not DesignerForm(data).context.strip():
+            raise ValueError("Expected a Qt Designer form with a class")
+        return data
+    except (ValueError, ET.ParseError) as error:
+        raise ValueError(f"{form}: {error}") from error
 
 
 def compile_forms(
     project: ProjectContext, extracted: set[str] | None = None
 ) -> dict[Path, str]:
-    """Compile configured forms after checking their target paths."""
+    """Check configured targets and return Python output when enabled."""
+    compile_enabled = forms_compile(project)
     targets = form_targets(project)
     target_index = TargetIndex()
     for path, form in targets:
         source = project.source_root / path
-        if source.exists() or source.is_symlink():
+        if compile_enabled and (source.exists() or source.is_symlink()):
             target_index.add(path, str(source))
         target_index.add(path, str(form))
+    if not compile_enabled:
+        for _, form in targets:
+            read_form(form)
+        return {}
     resources = collections(project) if targets else []
     for resource in resources:
         target_index.add(resource.target, resource.origin)
