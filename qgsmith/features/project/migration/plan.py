@@ -7,12 +7,14 @@ from collections.abc import MutableMapping
 from configparser import ConfigParser
 from dataclasses import dataclass, field
 from enum import Enum
+from glob import escape
 from pathlib import Path
 
 import tomlkit
 
 from qgsmith.features.build.builder import PluginBuilder
 from qgsmith.features.build.metadata import FLAGS, MetadataRenderer
+from qgsmith.features.forms.compiler import form_targets
 from qgsmith.features.i18n.catalogs.project import analyze
 from qgsmith.features.project.context import (
     ProjectContext,
@@ -20,6 +22,7 @@ from qgsmith.features.project.context import (
 )
 from qgsmith.features.project.metadata import MetadataError
 from qgsmith.features.project.paths import output_path
+from qgsmith.features.resources.compiler import collections
 from qgsmith.infrastructure.filesystem.atomic import Replacement, commit_files
 
 from .metadata import _read_fields, parse_metadata
@@ -368,13 +371,19 @@ class ProjectMigration:
         recognized = is_builder(self.builder)
         if not legacy.detected and not recognized:
             raise ValueError("No NextGIS setup configuration found")
-        if recognized and self.builder is not None:
-            plan.inputs[self.root / "setup.py"] = self.builder
         if self.original is not None:
             plan.inputs[plan.target] = self.original
         if legacy.previous:
             plan.legacy_table = "qgspb"
         fields = legacy.convert(source)
+        if recognized and self.builder is not None:
+            plan.inputs[self.root / "setup.py"] = self.builder
+            if legacy.review_builder(
+                self.builder,
+                fields["tool"]["qgsmith"],
+                _section(plan.document, "tool"),
+            ):
+                plan.cleanup_blocked = True
         icon = legacy.current.get("icon")
         if isinstance(icon, str):
             relative = output_path(icon, "icon")
@@ -473,6 +482,40 @@ class ProjectMigration:
             )
         return paths[0] if paths else self.root
 
+    @staticmethod
+    def _legacy_outputs(plan: MigrationPlan, project: ProjectContext) -> None:
+        """Exclude only recognized generated modules at planned Qt targets."""
+        targets = {
+            path: b"UI code generator"
+            for path, _ in form_targets(project)
+            if path.suffix == ".py"
+        }
+        targets.update(
+            {
+                item.target: b"The Resource Compiler for PyQt"
+                for item in collections(project)
+            }
+        )
+        excluded = []
+        for path, marker in sorted(targets.items()):
+            module = project.source_root / path
+            if _generated_module(module, marker):
+                excluded.append(
+                    escape(module.relative_to(project.root).as_posix())
+                )
+        existing = project.source_exclusions()
+        added = [name for name in excluded if name not in existing]
+        if not added:
+            return
+        if "exclude-files" in project.qgsmith_settings:
+            plan.append_entries(None, "exclude-files", added)
+        else:
+            plan.merge({"tool": {"qgsmith": {"exclude-files": added}}})
+        project.qgsmith_settings["exclude-files"] = existing + added
+        plan.warnings.append(
+            "Excluded previously generated Qt modules: " + ", ".join(added)
+        )
+
     def _validate(
         self, plan: MigrationPlan, folder: Path, name: str, source: Source
     ) -> None:
@@ -490,6 +533,8 @@ class ProjectMigration:
                 _compare_metadata(
                     plan, raw.decode("utf-8-sig"), rendered, ci, source
                 )
+            if source == Source.nextgis:
+                self._legacy_outputs(plan, project)
             builder = PluginBuilder(project)
             mapping, _, forms, resources = builder.component_targets()
             builder.check_entrypoint(mapping)
@@ -510,6 +555,17 @@ class ProjectMigration:
                 f"Cleanup unavailable; review project: {error}"
             )
             plan.cleanup_blocked = True
+
+
+def _generated_module(module: Path, marker: bytes) -> bool:
+    if not module.is_file() or module.resolve() != module:
+        return False
+    with module.open("rb") as stream:
+        header = stream.read(512)
+    return b"# WARNING" in header and any(
+        line.startswith(b"# Created by:") and marker in line
+        for line in header.splitlines()
+    )
 
 
 def _preserve_form_defaults(current: dict, imported: dict) -> None:

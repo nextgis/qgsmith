@@ -58,6 +58,42 @@ class NextgisSetup:
         self.replaced: list[str] = []
         self.warnings: list[str] = []
 
+    def review_builder(self, raw: bytes, settings: dict, tool: dict) -> bool:
+        """Keep the old builder when it performs unported delivery steps."""
+        functions = {
+            node.name
+            for node in ast.walk(ast.parse(raw))
+            if isinstance(node, ast.FunctionDef)
+        }
+        forms = settings.get("forms", {})
+        if forms.get("compile") and b"pyuic5" in raw:
+            forms["compiler"] = "pyuic5"
+        if "fix_ui" in functions:
+            self.warnings.append(
+                "setup.py --fix-ui: pyuic5 adapts scoped enums during "
+                "generation. Set forms.fix-ui = true to adapt runtime "
+                ".ui files for PyQt5 without changing the originals."
+            )
+        if "__create_vscode_tasks" in functions:
+            self.warnings.append(
+                "Review VS Code tasks.json and .env before retiring setup.py; "
+                "qgsmith does not generate them."
+            )
+        missing = []
+        if "update_git_submodules" in functions:
+            missing.append("initializing missing Git submodules")
+        if "remove_commit_hashes" in functions:
+            missing.append("removing commit_hash from packaged JSON")
+        if "__create_bandit_config" in functions and tool.get("bandit"):
+            missing.append("generating .bandit in the ZIP")
+        if missing:
+            self.warnings.append(
+                "Cleanup unavailable: setup.py handles "
+                + ", ".join(missing)
+                + ". Review these steps before switching builds."
+            )
+        return bool(missing)
+
     @property
     def detected(self) -> bool:
         return bool(

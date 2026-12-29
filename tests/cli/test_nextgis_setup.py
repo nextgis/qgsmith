@@ -13,6 +13,46 @@ from qgsmith.cli.runtime import Output
 runner = CliRunner()
 
 
+@pytest.mark.parametrize(
+    "method,warning",
+    [
+        ("update_git_submodules", "Git submodules"),
+        ("remove_commit_hashes", "commit_hash"),
+        ("__create_bandit_config", ".bandit"),
+    ],
+)
+def test_legacy_delivery_steps_keep_builder(maps, tmp_path, method, warning):
+    target = tmp_path / "pyproject.toml"
+    target.write_text(
+        '[project]\nname="maps"\n[tool.bandit]\ntests=["B101"]\n'
+        '[tool.qgspb.forms]\ncompile=true\nui-files=["src/maps/dialog.ui"]\n'
+    )
+    builder = tmp_path / "setup.py"
+    builder.write_text(
+        'raise RuntimeError("never execute")\nclass QgisPluginBuilder:\n'
+        "    def fix_ui(self): pass\n"
+        '    def compile_ui(self): return "pyuic5"\n'
+        f"    def {method}(self): pass\n"
+        + "".join(
+            f"    def __create_{key}_mapping(self): pass\n"
+            for key in (
+                "build",
+                "metadata",
+                "data",
+                "forms",
+                "resources",
+                "translations",
+            )
+        )
+    )
+    result = runner.invoke(app, ["project", "migrate", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert "Cleanup unavailable" in result.output and warning in result.output
+    assert "--fix-ui" in result.output and builder.exists()
+    forms = tomlkit.parse(target.read_text())["tool"]["qgsmith"]["forms"]
+    assert forms["compiler"] == "pyuic5"
+
+
 @pytest.fixture
 def maps(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
@@ -85,6 +125,44 @@ def test_nextgis_data_and_uncompiled_forms(
             archive.read("maps/dialog.ui") == (maps / "dialog.ui").read_bytes()
         )
         assert "maps/ui_dialog.py" not in archive.namelist()
+
+
+@pytest.mark.parametrize("generated", [True, False])
+def test_existing_qt_modules_are_never_overwritten(maps, tmp_path, generated):
+    target = tmp_path / "pyproject.toml"
+    target.write_text(
+        '[project]\nname="maps"\n[tool.qgsmith]\nexclude-files=["keep"]\n'
+        '[tool.qgspb.forms]\ncompile=true\nui-files=["src/maps/dialog.ui"]\n'
+        '[tool.qgspb.resources]\nqrc-files=["src/maps/icons.qrc"]\n'
+    )
+    (maps / "icons.qrc").write_text("<RCC><qresource/></RCC>")
+    originals = {}
+    for name, marker in [
+        ("dialog.py", "PyQt6 UI code generator"),
+        ("icons.py", "The Resource Compiler for PyQt5"),
+    ]:
+        content = (
+            f"# Created by: {marker}\n# WARNING: generated\n"
+            if generated
+            else "# user code\n"
+        )
+        originals[maps / name] = content
+        (maps / name).write_text(content)
+    for _ in range(2):
+        result = runner.invoke(app, ["project", "migrate", "--yes"])
+        assert result.exit_code == 0, result.output
+        exclusions = tomlkit.parse(target.read_text())["tool"]["qgsmith"][
+            "exclude-files"
+        ]
+        expected = ["keep"]
+        if generated:
+            expected += ["src/maps/dialog.py", "src/maps/icons.py"]
+        else:
+            assert "Output conflict" in result.output
+        assert exclusions == expected
+        assert all(
+            path.read_text() == data for path, data in originals.items()
+        )
 
 
 def test_translation_errors_do_not_cancel_migration(
