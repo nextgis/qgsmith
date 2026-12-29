@@ -26,7 +26,12 @@ class ManagedTextBlock:
         end = existing_content.find(self.end_marker)
         if start < 0 and end < 0:
             return self._append(existing_content, block)
-        if start < 0 or end < start:
+        if (
+            start < 0
+            or end < start
+            or existing_content.count(self.start_marker) != 1
+            or existing_content.count(self.end_marker) != 1
+        ):
             raise ValueError(f"Malformed managed block '{self.name}'")
         end += len(self.end_marker)
         prefix = existing_content[:start].rstrip()

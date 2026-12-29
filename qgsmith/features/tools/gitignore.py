@@ -63,6 +63,29 @@ class GitignoreConfigurator:
         """Update the block after both templates download successfully."""
         return self.write(self.render())
 
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def configured(self) -> bool:
+        """Check the local managed block without downloading templates."""
+        if not self.path.is_file():
+            return False
+        lines = self.path.read_text(encoding="utf-8").splitlines()
+        start, end = (
+            self._managed_block.start_marker,
+            self._managed_block.end_marker,
+        )
+        if start not in lines and end not in lines:
+            return False
+        if (
+            lines.count(start) != 1
+            or lines.count(end) != 1
+            or lines.index(start) >= lines.index(end)
+        ):
+            raise ValueError(f"Malformed managed block in {self.path}")
+        return ".qgsmith/" in lines[lines.index(start) + 1 : lines.index(end)]
+
     def render(self) -> str:
         """Build the updated content without replacing the project file."""
         python_template = self._source.fetch("Python.gitignore")

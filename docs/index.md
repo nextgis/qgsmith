@@ -7,7 +7,9 @@ actions, and `qgsmith package build -h` for arguments and examples. A group
 with no action displays the same help. `qgsmith -V` prints the installed version.
 
 ```bash
-qgsmith project create maps --layout src --no-setup
+qgsmith project create maps --template minimal --layout src --no-input --no-setup
+qgsmith --project maps project info
+qgsmith --project maps project check
 qgsmith --project maps project build
 qgsmith --project maps package build -o artifacts
 qgsmith package info artifacts/maps-0.1.0.zip --tree
@@ -22,6 +24,23 @@ and defaults are relative to the project. `package info` and `qgis list`
 work without a project. `qgis list` searches afresh without launching or
 probing QGIS and does not cache its results.
 
+Run `qgsmith project create` in a terminal to choose a template, layout and
+plugin metadata. Choose `minimal` for a skeleton, `processing` for a provider
+with an example algorithm, or `dock` or `dialog` for a panel or dialog opened
+from the Plugins menu. `--layout root` puts Python files at the project root;
+`--layout src` puts the package under `src/`. Add `--with-tests` to generate
+a pytest smoke test.
+
+Creation preserves unrelated files in an existing directory. If any planned
+file already exists, qgsmith lists the conflicts and stops. For an existing
+plugin, use `project setup` to configure it. On Windows, create projects on
+a local drive without junctions in the destination path.
+
+`project info` shows metadata, paths, components and the saved QGIS selection
+without launching QGIS. `project check` checks the configuration, package
+structure, metadata, Python syntax, forms, resources and translations without
+writing build outputs. Use `--strict` to treat warnings as errors.
+
 `project setup` records an existing QGIS installation and profile and can
 configure VS Code. It does not create a virtual environment. `--qgis` accepts
 an executable path, a version, or a distribution when the match is unique.
@@ -30,6 +49,27 @@ installation directory. Uninstallation and `plugin install --force` require
 an installation recorded by qgsmith and refuse to remove a directory with
 untracked or modified files. Editing sources linked by an editable install
 does not block a reinstall.
+
+`project build` and `package build` reuse verified generated files when
+their inputs and Qt tools match. Use `--force` to rerun generators, or
+`--clean` to remove verified build files before generation. For `project
+build`, `-o` selects the build directory to clean. For `package build`,
+`-o` selects the ZIP directory; `--clean` still uses the configured build
+directory. A failed clean build reports any files already removed.
+`package build` replaces an existing ZIP only when its identity and contents
+match a qgsmith receipt. For an explicit output outside the configured
+package directory, the receipt stays in `.qgsmith/archives` in the project.
+`--force` does not bypass this check. Without a ZIP argument, `package check`
+and `package publish` use a private temporary archive.
+
+`project clean --dry-run` lists verified files in the configured build output
+without changing the project. Add `--dist` to include owned ZIP archives in
+the configured package output, or `--all` to include archives and verified
+build cache files. `--cache` adds only the cache scope; ordinary builds do
+not currently produce a verified cache. Cleanup preserves source files,
+modified or unmanaged outputs and editable installation targets. To apply
+the plan unattended, pass `--yes`.
+
 `package publish --all --dry-run` checks and previews the configured targets;
 `package check --target official --offline` applies the configured official
 target's checks without verifying public links or source repositories.
@@ -38,8 +78,27 @@ verified ZIP under `.qgsmith/publication-recovery/`. Check the failed
 destination's state before retrying with that archive.
 
 `tools setup` takes any combination of `vscode`, `pre-commit`, `ruff` and
-`gitignore`. It configures only the named tools. Add `--install` with
-`pre-commit` to install Git hooks. Only `gitignore` downloads templates.
+`gitignore`, or `--all` for all four. `tools list` reports executable
+availability and project configuration; `tools check [NAME...]` checks
+local settings without writing files or downloading templates. Add
+`--install` with `pre-commit` to install Git hooks.
+
+`tools setup --all --dry-run` lists planned files without discovery or
+network access. `tools setup vscode --diff` renders configuration changes
+without applying them, including changes to the Python wrapper's permissions
+when needed. `tools check vscode` requires an executable interpreter on POSIX.
+Diffs for `gitignore` use the upstream templates; neither preview installs
+hooks. Pass `--qgis` to a VS Code diff if runtime selection is ambiguous.
+
+`forms list` and `resources list` show configured inputs, generated module
+paths and build status. Status compares the build receipt with fingerprints
+of the input contents and Qt tools. Changing timestamps alone does not make
+an output stale. `forms check` and
+`resources check` validate inputs and test compilation without publishing
+files. `forms compile` and `resources compile` publish only their own
+modules in the shared build directory. Pass configured `.ui` or `.qrc`
+paths to restrict the operation. TOML resource collections are included
+when no paths are specified.
 
 `--json` writes results as a single object with `schemaVersion`, `data` and
 `warnings`. The existing i18n `--format json` report remains available.
@@ -62,6 +121,14 @@ confirmed partial completion. On code `3`, review the completed results and
 recovery instructions before retrying.
 
 ## Translation guide
+
+`i18n list` reports configured languages, domains, catalogs and the state
+of QM files in the shared build. `i18n remove LANGUAGE --dry-run` lists
+affected source catalogs and their message counts. Use `--domain` to
+restrict the removal. The command asks before deleting; unattended removal
+requires `--yes`. Review explicit `files` and `languages` in `pyproject.toml`
+afterward so a later update does not recreate a removed catalog. Generated
+outputs are left to the build.
 
 Start with [Your first translation](translations/start.md) to create a
 German catalog and add a working zoom button to the QGIS toolbar.

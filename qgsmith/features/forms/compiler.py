@@ -11,17 +11,22 @@ from qgsmith.features.resources.compiler import Collection, collections
 
 from .generator import FormCode, generate, prepare
 
+_RESOURCE_PROPERTIES = {
+    "pixmap",
+    "iconset",
+    "normaloff",
+    "normalon",
+    "disabledoff",
+    "disabledon",
+    "activeoff",
+    "activeon",
+    "selectedoff",
+    "selectedon",
+}
+
 
 def runtime_import(project: ProjectContext, form: Path, target: Path) -> str:
-    domains = project_config(project).domains
-    owner = domain_for(form.relative_to(project.root).as_posix(), domains)
-    if owner is None and "" not in domains:
-        raise ValueError("ID form has no translation domain")
-    configured = domains[owner or ""].runtime
-    root = project.source_root
-    directory = project.root / configured if configured else root / "i18n"
-    if directory.resolve() != directory or not directory.is_relative_to(root):
-        raise ValueError("Invalid runtime directory")
+    directory, configured = runtime_directory(project, form)
     receipt = directory / RECEIPT
     if not receipt.is_file():
         raise ValueError(f"Run qgsmith i18n setup for {directory}")
@@ -35,8 +40,24 @@ def runtime_import(project: ProjectContext, form: Path, target: Path) -> str:
         raise ValueError(f"Invalid runtime package: {package}")
     if not configured:
         return f"{project.name}.i18n"
-    package_path = directory.relative_to(root)
+    package_path = directory.relative_to(project.source_root)
     return "." * len(target.parts) + ".".join(package_path.parts)
+
+
+def runtime_directory(
+    project: ProjectContext, form: Path
+) -> tuple[Path, bool]:
+    """Return the ID runtime directory and whether it is explicitly set."""
+    domains = project_config(project).domains
+    owner = domain_for(form.relative_to(project.root).as_posix(), domains)
+    if owner is None and "" not in domains:
+        raise ValueError("ID form has no translation domain")
+    configured = domains[owner or ""].runtime
+    root = project.source_root
+    directory = project.root / configured if configured else root / "i18n"
+    if directory.resolve() != directory or not directory.is_relative_to(root):
+        raise ValueError("Invalid runtime directory")
+    return directory, bool(configured)
 
 
 def compile_form(
@@ -99,15 +120,21 @@ def compile_targets(
     resources: list[Collection],
 ) -> dict[Path, str]:
     """Compile planned forms into paths relative to the build directory."""
-    tool = project.settings("forms").get("compiler", "pyuic6")
-    if tool not in ("pyuic5", "pyuic6"):
-        raise ValueError("Expected forms.compiler = pyuic5 or pyuic6")
+    tool = form_compiler(project)
     return {
         Path(project.name) / path: compile_form(
             project, form, tool, extracted, target=path, resources=resources
         )
         for path, form in targets
     }
+
+
+def form_compiler(project: ProjectContext) -> str:
+    """Return the configured Designer compiler command."""
+    tool = project.settings("forms").get("compiler", "pyuic6")
+    if tool not in ("pyuic5", "pyuic6"):
+        raise ValueError("Expected forms.compiler = pyuic5 or pyuic6")
+    return tool
 
 
 def _resource_imports(
@@ -127,6 +154,8 @@ def _resource_imports(
     }
     imports = []
     for path in sorted(paths):
+        if not path.is_file():
+            raise ValueError(f"Missing Qt resource referenced by form: {path}")
         resource = available.get(path)
         if resource is None:
             continue  # An explicit Python module may register this collection.
@@ -135,4 +164,22 @@ def _resource_imports(
         imports.append(
             (f"{path.stem}_rc", f"from {directory} import {module.name}")
         )
+    # Forms without includes may rely on QGIS resources, and unmanaged QRCs
+    # may be registered separately. Check only a declared, managed set.
+    if paths and paths <= available.keys():
+        known = {
+            entry.qt_path
+            for resource in resources
+            for entry in resource.entries
+        }
+        _check_virtual_paths(root, known)
     return imports
+
+
+def _check_virtual_paths(root: ET.Element, known: set[str]) -> None:
+    for node in root.iter():
+        if node.tag not in _RESOURCE_PROPERTIES:
+            continue
+        value = (node.text or "").strip()
+        if value.startswith(":/") and value not in known:
+            raise ValueError(f"Unknown Qt resource path: {value}")

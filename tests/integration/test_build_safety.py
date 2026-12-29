@@ -14,7 +14,11 @@ from qgsmith.features.build.output import BuildDirectory
 from qgsmith.features.build.publication import BuildPublication
 from qgsmith.features.build.staging import StagedDelivery, stage_forms
 from qgsmith.features.i18n.catalogs.project import analyze
-from qgsmith.features.package.packager import PackError, PluginPackager
+from qgsmith.features.package.packager import (
+    PackError,
+    PackOptions,
+    PluginPackager,
+)
 from qgsmith.features.plugin.installer import (
     InstallError,
     InstallOptions,
@@ -49,9 +53,11 @@ def test_cli_reports_confirmed_partial_build_paths(
 
     monkeypatch.setattr(BuildPublication, "publish", fail)
     if command[0] == "forms":
+        (root / "example.ui").write_text("<ui><class>Example</class></ui>")
+        configure(root, '[tool.qgsmith.forms]\nfiles=["example.ui"]\n')
         monkeypatch.setattr(
-            "qgsmith.features.build.staging.compile_forms",
-            lambda project: {
+            "qgsmith.features.build.builder.PluginBuilder.compile_forms",
+            lambda *args, **kwargs: {
                 Path("maps/first.py"): "first",
                 Path("maps/second.py"): "second",
             },
@@ -104,6 +110,439 @@ def tree(root):
         for path in root.rglob("*")
         if path.is_file()
     }
+
+
+@pytest.fixture
+def incremental(root, monkeypatch):
+    settings = """
+[tool.qgsmith.forms]
+files = ["panel.ui"]
+[tool.qgsmith.resources]
+files = ["icons.qrc"]
+[[tool.qgsmith.resources.collections]]
+name = "declared"
+prefix = "/declared"
+files = ["declared.svg"]
+[tool.qgsmith.i18n]
+files = ["ru.ts"]
+"""
+    (root / "assets/nested").mkdir(parents=True)
+    (root / "assets/nested/icon.svg").write_bytes(b"first")
+    (root / "declared.svg").write_bytes(b"first")
+    (root / "icons.qrc").write_text(
+        '<RCC><qresource prefix="/one"><file>assets</file></qresource></RCC>'
+    )
+    (root / "panel.ui").write_text(_UI.format("Title"))
+    (root / "ru.ts").write_text(_TS.format("Первый"))
+    calls = []
+    tools = {}
+    for name in ("pyuic6", "rcc", "lrelease", "lconvert"):
+        tool = root / name
+        tool.write_bytes(name.encode())
+        tools[name] = tool
+    monkeypatch.setattr(shutil, "which", lambda name: str(tools[name]))
+
+    def run(command, **kwargs):
+        name = command[0]
+        if name == "pyuic6":
+            calls.append("form")
+            code = b"from PyQt6 import QtCore\ndef retranslateUi(): pass\n"
+            return subprocess.CompletedProcess(command, 0, stdout=code)
+        if name == "rcc":
+            source = Path(command[-1])
+            label = "qrc" if source.name == "icons.qrc" else "toml"
+            calls.append(label)
+            data = root / (
+                "assets/nested/icon.svg" if label == "qrc" else "declared.svg"
+            )
+            code = f"from PySide6 import QtCore\n# {data.read_bytes()!r}\n"
+            return subprocess.CompletedProcess(command, 0, stdout=code)
+        if name == "lrelease":
+            calls.append("qm")
+            Path(command[-1]).write_bytes(Path(command[2]).read_bytes())
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        assert name == "lconvert"
+        return subprocess.CompletedProcess(command, 0, kwargs["input"], b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return configure(root, settings), calls
+
+
+def overwrite_without_touching_mtime(path, data):
+    stat = path.stat()
+    assert len(data) == stat.st_size
+    path.write_bytes(data)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+
+def test_shared_build_skips_qt_and_updates_copied_source(root, incremental):
+    project, calls = incremental
+    directory = BuildDirectory(project)
+    module = root / "plugin.py"
+    module.write_bytes(b"VALUE = 1\n")
+    directory.build()
+    assert calls == ["qm", "form", "qrc", "toml"]
+    calls.clear()
+
+    packager = PluginPackager(project)
+    archive = packager.pack()
+    assert calls == []
+    first = archive.read_bytes()
+    assert packager.pack().read_bytes() == first
+    for editable in (False, True):
+        target = PluginInstaller(project).install(
+            InstallOptions(
+                output=root.parent / f"profile-{editable}", editable=editable
+            )
+        )
+        assert (target / "icons_rc.py").is_file()
+    assert calls == []
+
+    overwrite_without_touching_mtime(module, b"VALUE = 2\n")
+    directory.build()
+    assert (directory.root / "maps/plugin.py").read_bytes() == b"VALUE = 2\n"
+    assert "form" not in calls and "qrc" not in calls and "toml" not in calls
+
+
+@pytest.mark.parametrize(
+    "relative, before, after, required",
+    [
+        ("assets/nested/icon.svg", b"first", b"other", "qrc"),
+        ("declared.svg", b"first", b"other", "toml"),
+        ("icons.qrc", b"/one", b"/two", "qrc"),
+        ("panel.ui", b"Title", b"Other", "form"),
+        ("ru.ts", "Первый".encode(), "Другой".encode(), "qm"),
+        ("pyuic6", b"pyuic6", b"pyuic5", "form"),
+        ("lconvert", b"lconvert", b"Lconvert", "qm"),
+    ],
+)
+def test_generators_hash_inputs_and_tools(
+    root, incremental, relative, before, after, required
+):
+    project, calls = incremental
+    directory = BuildDirectory(project)
+    directory.build()
+    calls.clear()
+    path = root / relative
+    contents = path.read_bytes()
+    assert before in contents
+    contents = contents.replace(before, after)
+    overwrite_without_touching_mtime(path, contents)
+    directory.build()
+    assert required in calls
+    if required in {"qrc", "toml"}:
+        assert calls == [required]
+
+
+def test_toml_settings_and_force_invalidate_build(root, incremental):
+    project, calls = incremental
+    BuildDirectory(project).build()
+    calls.clear()
+    config = root / "pyproject.toml"
+    overwrite_without_touching_mtime(
+        config, config.read_bytes().replace(b'"/declared"', b'"/renamed!"')
+    )
+    project = ProjectLocator().at(root)
+    directory = BuildDirectory(project)
+    directory.build()
+    assert "toml" in calls
+
+    for rebuild in (
+        lambda: directory.build(force=True),
+        lambda: PluginPackager(project).pack(PackOptions(force=True)),
+        lambda: PluginInstaller(project).install(
+            InstallOptions(output=root.parent / "profile", force=True)
+        ),
+    ):
+        calls.clear()
+        rebuild()
+        assert calls == ["qm", "form", "qrc", "toml"]
+
+
+def test_qrc_directory_link_is_an_input(root, incremental):
+    project, calls = incremental
+    assets = root / "assets/nested"
+    elsewhere = root / "external"
+    assets.rename(elsewhere)
+    try:
+        assets.symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory symlinks unavailable")
+    directory = BuildDirectory(project)
+    directory.build()
+    calls.clear()
+
+    overwrite_without_touching_mtime(elsewhere / "icon.svg", b"other")
+    directory.build()
+
+    assert calls == ["qrc"]
+    assert b"other" in (directory.root / "maps/icons_rc.py").read_bytes()
+
+
+def test_generator_cache_keeps_foreign_files_and_recovers(
+    root, incremental, monkeypatch
+):
+    project, calls = incremental
+    directory = BuildDirectory(project)
+    directory.build()
+    target = directory.root / "maps/icons_rc.py"
+    foreign = target.with_name("notes.txt")
+    foreign.write_bytes(b"untracked")
+    target.unlink()
+    calls.clear()
+    directory.build()
+    assert calls == ["qrc"]
+
+    asset = root / "assets/nested/icon.svg"
+    asset.write_bytes(b"crash")
+    with monkeypatch.context() as patch:
+
+        def fail(*args, **kwargs):
+            raise OSError("injected receipt failure")
+
+        patch.setattr(BuildPublication, "_save", fail)
+        with pytest.raises(BuildError, match="injected receipt failure"):
+            directory.build()
+    assert b"crash" in target.read_bytes()
+    calls.clear()
+    directory.build()
+    assert "qrc" in calls
+    calls.clear()
+    directory.build()
+    assert calls == []
+
+    overwrite_without_touching_mtime(
+        target, target.read_bytes().replace(b"crash", b"alien")
+    )
+    with pytest.raises(BuildError, match="Unmanaged build file"):
+        directory.build(force=True)
+    assert b"alien" in target.read_bytes()
+    settings = (
+        (root / "pyproject.toml")
+        .read_text()
+        .replace('files = ["icons.qrc"]', "files = []")
+    )
+    (root / "pyproject.toml").write_text(settings)
+    BuildDirectory(ProjectLocator().at(root)).build()
+    assert (
+        b"alien" in target.read_bytes()
+        and foreign.read_bytes() == b"untracked"
+    )
+
+
+def test_identical_foreign_generated_file_cannot_supply_a_cache_hit(
+    incremental,
+):
+    project, calls = incremental
+    directory = BuildDirectory(project)
+    directory.build()
+    target = directory.root / "maps/icons_rc.py"
+    foreign = target.with_name("replacement.py")
+    shutil.copy2(target, foreign)
+    foreign.replace(target)
+    calls.clear()
+
+    with pytest.raises(BuildError, match="Unmanaged build file"):
+        directory.build()
+
+    assert calls == ["qrc"]
+    assert b"first" in target.read_bytes()
+
+
+def test_receipt_without_fingerprints_rebuilds_once(incremental):
+    project, calls = incremental
+    directory = BuildDirectory(project)
+    directory.build()
+    receipt = project.build_receipt(directory.root)
+    data = json.loads(receipt.read_bytes())
+    del data["generators"]
+    receipt.write_text(json.dumps(data))
+    calls.clear()
+
+    directory.build()
+    assert calls == ["qm", "form", "qrc", "toml"]
+    calls.clear()
+    directory.build()
+    assert calls == []
+
+
+@pytest.mark.parametrize("group", ["project", "package"])
+def test_cli_build_force_and_clean_respect_output_scope(
+    root, incremental, group, monkeypatch
+):
+    project, calls = incremental
+    output = root.parent / "alternate output"
+    args = [
+        "--project",
+        str(root),
+        group,
+        "build",
+        "-o",
+        str(output),
+        "--json",
+    ]
+    runner = CliRunner()
+    first = runner.invoke(app, args)
+    assert first.exit_code == 0, first.output
+    build = (
+        output
+        if group == "project"
+        else project.output_directory("build", "build")
+    )
+    target = build / "maps/icons_rc.py"
+    foreign = target.with_name("notes.txt")
+    foreign.write_bytes(b"user file")
+    calls.clear()
+    assert runner.invoke(app, args).exit_code == 0
+    assert calls == []
+    assert runner.invoke(app, [*args, "-f"]).exit_code == 0
+    assert calls == ["qm", "form", "qrc", "toml"]
+    unlink = Path.unlink
+    removed = []
+
+    def record_unlink(path, *args, **kwargs):
+        unlink(path, *args, **kwargs)
+        if path == target:
+            assert not calls, (
+                "Clean must remove the old file before generation"
+            )
+            removed.append(path)
+
+    monkeypatch.setattr(Path, "unlink", record_unlink)
+    calls.clear()
+    result = runner.invoke(app, [*args, "--clean"])
+    assert result.exit_code == 0, result.output
+    assert removed == [target] and target.is_file()
+    assert calls == ["qm", "form", "qrc", "toml"]
+    assert foreign.read_bytes() == b"user file"
+    other = root / ("build" if group == "project" else "dist")
+    assert not other.exists()
+
+
+@pytest.mark.parametrize(
+    "scope, marker",
+    [
+        (".venv", ""),
+        ("custom env", "pyvenv.cfg"),
+        ("profiles", ""),
+        ("custom profiles", "profiles.ini"),
+        ("installed plugin", ".qgsmith-install.json"),
+    ],
+)
+def test_clean_rebuild_rejects_protected_external_output(root, scope, marker):
+    project = configure(root)
+    protected = root.parent / scope
+    output = protected / "build output"
+    BuildDirectory(project, output).build()
+    if marker:
+        (protected / marker).touch()
+    before = tree(protected)
+    result = CliRunner().invoke(
+        app,
+        [
+            "--project",
+            str(root),
+            "project",
+            "build",
+            "-o",
+            str(output),
+            "--clean",
+        ],
+    )
+    assert result.exit_code == 1, result.output
+    error = (
+        "Build output is inside a Python environment"
+        if marker == "pyvenv.cfg"
+        else "Protected project settings, environment or installation"
+    )
+    assert error in result.stderr
+    assert tree(protected) == before
+
+
+def test_clean_rebuild_preserves_opencode_settings(root):
+    scratch = root / ".opencode" / "scratch workspace"
+    scratch.mkdir(parents=True)
+    project_root = scratch / "plugin with spaces"
+    project_root.mkdir()
+    (project_root / "__init__.py").touch()
+    project = configure(project_root)
+    outputs = (
+        (scratch / "build output", True),
+        (project_root / ".opencode/settings", False),
+        (root / ".opencode/settings", False),
+    )
+    for output, allowed in outputs:
+        directory = BuildDirectory(project, output)
+        directory.build()
+        if allowed:
+            directory.build(clean=True)
+        else:
+            before = tree(output)
+            with pytest.raises(BuildError, match="Protected project settings"):
+                directory.build(clean=True)
+            assert tree(output) == before
+
+
+def test_clean_rebuild_reports_removed_files_if_generator_fails(
+    root, incremental, monkeypatch
+):
+    project, _ = incremental
+    BuildDirectory(project).build()
+    target = root / "build/maps/icons_rc.py"
+
+    def fail(*args, **kwargs):
+        assert not target.exists()
+        raise ValueError("injected resource failure")
+
+    monkeypatch.setattr(
+        "qgsmith.features.resources.compiler.Collection.compile", fail
+    )
+    result = CliRunner().invoke(
+        app, ["--project", str(root), "package", "build", "--clean", "--json"]
+    )
+    assert result.exit_code == 3, result.output
+    data = json.loads(result.stdout)["data"]
+    assert str(target) in data["removed"] and not data["updated"]
+    assert "injected resource failure" in result.stderr
+    assert not (root / "dist").exists()
+
+
+def test_clean_rebuild_keeps_stale_editable_target(root, incremental):
+    from qgsmith.features.project.editable_targets import EditableTargets
+
+    project, _ = incremental
+    BuildDirectory(project).build()
+    target = root / "build/maps/icons_rc.py"
+    pins = EditableTargets(root)
+    with pins.locked():
+        pins.pin([target])
+    original = target.read_bytes()
+    config = root / "pyproject.toml"
+    config.write_text(
+        config.read_text().replace('files = ["icons.qrc"]', "files = []")
+    )
+    result = CliRunner().invoke(
+        app, ["--project", str(root), "project", "build", "--clean"]
+    )
+    assert result.exit_code == 0, result.output
+    assert target.read_bytes() == original
+
+
+def test_release_validates_cached_translations(incremental, monkeypatch):
+    from qgsmith.features.i18n.checks.release import ReleasePolicy
+
+    project, calls = incremental
+    BuildDirectory(project).build()
+    calls.clear()
+
+    def reject(self, project):
+        raise ValueError("Release policy rejected this catalog")
+
+    monkeypatch.setattr(ReleasePolicy, "check", reject)
+    with pytest.raises(BuildError, match="Release policy rejected"):
+        PluginPackager(project).pack()
+    assert calls == []
+    assert not (project.root / "dist").exists()
 
 
 def test_unindexed_pending_directory_preserves_foreign_files(root):
@@ -574,6 +1013,37 @@ def test_managed_stale_file_reused_as_input_is_not_deleted(root):
     BuildDirectory(project).build()
     assert (root / "build/maps/old.txt").read_bytes() == b"input"
     assert (root / "build/maps/new.txt").read_bytes() == b"input"
+
+
+@pytest.mark.parametrize("group", ["project", "package"])
+def test_prune_preserves_target_of_external_editable_install(root, group):
+    (root / "data.txt").write_bytes(b"input")
+    config = '[tool.qgsmith.build]\nfiles=[{{source="{}", target="{}"}}]\n'
+    BuildDirectory(
+        configure(root, config.format("data.txt", "old.txt"))
+    ).build()
+    project = configure(root, config.format("build/maps/old.txt", "new.txt"))
+    try:
+        link = (
+            PluginInstaller(project).install(
+                InstallOptions(
+                    output=root.parent / "external plugins", editable=True
+                )
+            )
+            / "new.txt"
+        )
+    except InstallError as error:
+        if os.name == "nt" and "symbolic" in str(error).lower():
+            pytest.skip(str(error))
+        raise
+    assert link.is_symlink() and link.read_bytes() == b"input"
+    configure(root)
+    args = ["--project", str(root), group, "build"]
+    if group == "package":
+        args.append("--force")
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert link.is_symlink() and link.read_bytes() == b"input"
 
 
 def test_build_rejects_replacing_its_input_before_any_output_changes(root):

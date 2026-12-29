@@ -1,6 +1,7 @@
 import sys
 from contextlib import nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated
 
 import typer
@@ -63,9 +64,25 @@ def check_plugin(
     """Check ZIP layout, metadata, Python syntax, Bandit and secrets."""
     command = invocation(ctx)
     project = command.project()
-    output = ctx.obj
+    path = command.path(archive)
+    with TemporaryDirectory() if path is None else nullcontext() as directory:
+        if path is None:
+            with ctx.obj.progress(f"Building ZIP for {project.package_name}"):
+                path = PluginPackager(project).pack_temporary(
+                    Path(directory).resolve()
+                )
+        _check_archive(project, path, target, offline, ctx.obj)
+
+
+def _check_archive(
+    project: ProjectContext,
+    path: Path,
+    target: list[str] | None,
+    offline: bool,
+    output: Output,
+) -> None:
     with output.progress("Checking plugin ZIP"):
-        artifact = check(project, command.path(archive))
+        artifact = check(project, path)
     for warning in artifact.advisories:
         output.warning(warning)
     targets = plan(project, artifact, target, False) if target else []
@@ -266,6 +283,15 @@ def pack_plugin(
             metavar="PATH",
         ),
     ] = None,
+    force: Annotated[
+        bool, typer.Option("--force", "-f", help="Run all generators again.")
+    ] = False,
+    clean: Annotated[
+        bool,
+        typer.Option(
+            "--clean", help="Remove verified build files before generation."
+        ),
+    ] = False,
     check_archive: Annotated[
         bool,
         typer.Option(
@@ -286,7 +312,7 @@ def pack_plugin(
     result = ctx.obj
     with result.progress(f"Building ZIP for {project.package_name}"):
         archive = PluginPackager(project).pack(
-            PackOptions(output=command.path(output))
+            PackOptions(output=command.path(output), force=force, clean=clean)
         )
     info = PackageInfo.read(archive)
     if check_archive:

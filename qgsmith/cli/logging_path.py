@@ -21,6 +21,7 @@ _HEADER = b"# qgsmith diagnostic log\n"
 _PATH_OPTIONS = (
     "archive",
     "source",
+    "files",
     "sources",
     "target",
     "output",

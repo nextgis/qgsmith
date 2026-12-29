@@ -13,7 +13,9 @@ from qgsmith.cli.commands import (
     package,
     plugin,
     project,
+    project_check,
     qgis,
+    resources,
     tools,
 )
 from qgsmith.cli.help import HelpCommand, HelpGroup
@@ -96,9 +98,18 @@ _group(
     "project",
     "Create, configure and build plugin projects.",
     (
-        ("create", project.create_project, "create maps --no-setup"),
+        (
+            "create",
+            project.create_project,
+            "create\n"
+            "qgsmith project create maps --template processing --layout src "
+            "--no-input --no-setup",
+        ),
         ("setup", project.initialize_project, "setup --profile default"),
+        ("info", project.info_project, "info --json"),
+        ("check", project_check.check_project, "check --strict --json"),
         ("build", project.build_project, "build --json"),
+        ("clean", project.clean_project, "clean --all --dry-run"),
     ),
 )
 _group(
@@ -122,7 +133,11 @@ _group(
 _group(
     "tools",
     "Configure development tools.",
-    (("setup", tools.setup_tools, "setup pre-commit --no-install"),),
+    (
+        ("list", tools.list_tools, "list --json"),
+        ("setup", tools.setup_tools, "setup --all --dry-run"),
+        ("check", tools.check_tools, "check ruff pre-commit"),
+    ),
 )
 _group(
     "qgis",
@@ -132,7 +147,20 @@ _group(
 _group(
     "forms",
     "Manage Qt Designer forms.",
-    (("compile", forms.compile_forms, "compile"),),
+    (
+        ("list", forms.list_forms, "list --json"),
+        ("check", forms.check_forms, "check"),
+        ("compile", forms.compile_forms, "compile"),
+    ),
+)
+_group(
+    "resources",
+    "Manage Qt resource collections.",
+    (
+        ("list", resources.list_resources, "list --json"),
+        ("check", resources.check_resources, "check"),
+        ("compile", resources.compile_resources, "compile"),
+    ),
 )
 _group(
     "i18n",
@@ -140,6 +168,8 @@ _group(
     (
         ("setup", i18n.setup, "setup"),
         ("add", i18n.add, "add de"),
+        ("list", i18n.list_catalogs, "list --json"),
+        ("remove", i18n.remove_language, "remove de --dry-run"),
         ("update", i18n.update, "update --dry-run"),
         ("check", i18n.check, "check"),
         ("stats", i18n.stats, "stats"),

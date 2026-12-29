@@ -1,6 +1,7 @@
 import json
 import re
 import subprocess
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
@@ -20,6 +21,8 @@ from ..config import locale
 from ..exchange.conversion import convert
 from ..model import Analysis, IdKey, Key, Message, TextKey
 from ..setup import RECEIPT
+
+QmGeneration = Callable[[Path, bytes, "QtToolchain"], bytes]
 
 
 @dataclass(frozen=True)
@@ -141,7 +144,7 @@ class QtToolchain:
 
     def verify(self, expected: Catalog, qm: bytes) -> None:
         """Require exact keys, forms and locale after binary conversion."""
-        data = convert(qm, "qm", "ts", self._reader)
+        data = convert(qm, "qm", "ts", self.reader)
         actual = read_catalog(data, Lookup.TEXT)
         if locale(actual.language) != locale(expected.language):
             raise ValueError("Compiled QM changed target language")
@@ -155,7 +158,8 @@ class QtToolchain:
             raise ValueError(f"Unexpected QM keys: {list(remaining)}")
 
     @property
-    def _reader(self) -> str:
+    def reader(self) -> str:
+        """Return the converter used to verify this compiler's output."""
         return "lconvert6" if self.compiler.endswith("6") else "lconvert"
 
     def _run(self, data: bytes) -> bytes:
@@ -222,14 +226,23 @@ class Delivery:
     )
 
     def compile(
-        self, project: ProjectContext, *, release: bool
+        self,
+        project: ProjectContext,
+        *,
+        release: bool,
+        generate: QmGeneration | None = None,
     ) -> dict[Path, bytes]:
+        """Produce QMs and manifest after validating the release policy.
+
+        :param generate: Optional delivery of verified QM bytes for each
+            package-relative target and its exact normalized TS input.
+        """
         if release:
             ReleasePolicy(self).check(project)
         managed = (project.source_root / "i18n" / RECEIPT).is_file()
         if not (self.catalogs or self.analysis.id_owners):
             return bundle([]) if managed else {}
-        artifacts = self.artifacts(project)
+        artifacts = self.artifacts(project, generate=generate)
         if (
             managed
             or self.analysis.domains
@@ -271,12 +284,13 @@ class Delivery:
         *,
         domain: list[str] | None = None,
         language: list[str] | None = None,
+        generate: QmGeneration | None = None,
     ) -> list[Artifact]:
         """Compile selected locales and prepend their domain fallbacks."""
         if not (self.catalogs or self.analysis.id_owners):
             raise ValueError("Cannot compile catalogs: no catalogs or IDs")
         sources = _SourceCatalogs(self.analysis, self.catalogs)
-        compiler = _QmCompiler(QtToolchain(tool), sources.domains)
+        compiler = _QmCompiler(QtToolchain(tool), sources.domains, generate)
         languages = set(map(locale, language or []))
         artifacts = []
         for name, snapshot in self.catalogs.items():
@@ -303,6 +317,18 @@ class Delivery:
         if len({a.path for a in artifacts}) != len(artifacts):
             raise ValueError("Conflicting QM output paths")
         return artifacts
+
+    def catalog_inputs(
+        self, project: ProjectContext
+    ) -> Iterator[tuple[str, Path, Snapshot]]:
+        """Plan the same catalog partitions used for runtime delivery."""
+        sources = _SourceCatalogs(self.analysis, self.catalogs)
+        for name, snapshot in self.catalogs.items():
+            path = (project.root / name).relative_to(project.source_root)
+            for part in catalog_partitions(
+                snapshot, ids_active=snapshot.domain in sources.domains
+            ):
+                yield name, qm_target(path, part.policy), part
 
     def separate_metadata(self, snapshot: Snapshot) -> Snapshot:
         result = self.analysis
@@ -477,22 +503,13 @@ class _QmCompiler:
 
     tool: QtToolchain
     active_domains: set[str]
+    generate: QmGeneration | None
 
     def parts(self, path: Path, snapshot: Snapshot) -> list[Artifact]:
-        artifacts = []
-        active = snapshot.domain in self.active_domains
-        for mode in snapshot.modes:
-            if mode is Lookup.ID and not active:
-                continue
-            part = snapshot.partition(mode)
-            if (
-                len(snapshot.modes) > 1
-                and not part.catalog.entries
-                and (mode is Lookup.ID or snapshot.catalog.entries)
-            ):
-                continue
-            artifacts.append(self._compile(path, part))
-        return artifacts
+        parts = catalog_partitions(
+            snapshot, ids_active=snapshot.domain in self.active_domains
+        )
+        return [self._compile(path, part) for part in parts]
 
     def fallback(self, domain: str, source: Catalog) -> Artifact:
         language = source.language
@@ -507,7 +524,7 @@ class _QmCompiler:
             path,
             language,
             "source",
-            self.tool.compile(data),
+            self._generate(path, data),
             domain,
             ids,
             plurals,
@@ -517,15 +534,43 @@ class _QmCompiler:
         catalog = snapshot.catalog
         if not catalog.language:
             raise ValueError(f"Missing language: {path}")
-        target = path.with_suffix(".qm")
-        if snapshot.policy is Lookup.ID:
-            target = target.with_name(target.stem + "_id.qm")
+        target = qm_target(path, snapshot.policy)
         reject_python_cache(target)
         data = RuntimeCatalog(catalog).render()
         return Artifact(
             target,
             catalog.language,
             snapshot.policy.value,
-            self.tool.compile(data),
+            self._generate(target, data),
             snapshot.domain,
         )
+
+    def _generate(self, path: Path, data: bytes) -> bytes:
+        if self.generate is not None:
+            return self.generate(path, data, self.tool)
+        return self.tool.compile(data)
+
+
+def qm_target(path: Path, mode: Lookup) -> Path:
+    """Return the runtime QM filename for one lookup partition."""
+    suffix = "_id.qm" if mode is Lookup.ID else ".qm"
+    return path.with_name(path.stem + suffix)
+
+
+def catalog_partitions(
+    snapshot: Snapshot, *, ids_active: bool
+) -> list[Snapshot]:
+    """Select the lookup partitions that need compiled outputs."""
+    result = []
+    for mode in snapshot.modes:
+        if mode is Lookup.ID and not ids_active:
+            continue
+        part = snapshot.partition(mode)
+        if (
+            len(snapshot.modes) > 1
+            and not part.catalog.entries
+            and (mode is Lookup.ID or snapshot.catalog.entries)
+        ):
+            continue
+        result.append(part)
+    return result

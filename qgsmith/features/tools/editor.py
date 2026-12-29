@@ -7,6 +7,7 @@ import subprocess
 from dataclasses import dataclass
 from hashlib import sha256
 from shlex import quote
+from stat import S_IMODE
 from typing import TYPE_CHECKING
 
 from qgsmith.features.qgis.models import QgisCommand, QgisEnvironment
@@ -26,6 +27,30 @@ class PythonEditorConfiguration:
     extra_paths: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class PythonWrapper:
+    """Describe a generated interpreter script and its permissions."""
+
+    path: Path
+    content: str
+    mode: int | None = None
+
+    def needs_write(self) -> bool:
+        """Check whether the wrapper's bytes or permissions must change."""
+        path = self.path
+        if path.resolve() != path or (path.exists() and not path.is_file()):
+            raise ValueError(f"Unsafe QGIS Python wrapper: {path}")
+        expected = self.content.replace("\n", os.linesep).encode("utf-8")
+        return (
+            not path.is_file()
+            or path.read_bytes() != expected
+            or (
+                self.mode is not None
+                and S_IMODE(path.stat().st_mode) != self.mode
+            )
+        )
+
+
 class QgisPythonEditorConfigurationFactory:
     """Build editor-neutral Python configuration for a QGIS runtime."""
 
@@ -39,48 +64,47 @@ class QgisPythonEditorConfigurationFactory:
         self, environment: QgisEnvironment
     ) -> PythonEditorConfiguration:
         """Create Python settings usable by any supported editor adapter."""
+        configuration, wrapper = self.plan(environment)
+        if wrapper is not None and wrapper.needs_write():
+            self._writer.write_many(
+                ((wrapper.path, wrapper.content),),
+                modes=(
+                    {wrapper.path: wrapper.mode}
+                    if wrapper.mode is not None
+                    else None
+                ),
+            )
+        return configuration
+
+    def plan(
+        self, environment: QgisEnvironment
+    ) -> tuple[PythonEditorConfiguration, PythonWrapper | None]:
+        """Describe editor settings and a possible wrapper without writing."""
+        command = environment.python_command
+        wrapper = self._wrapper(command) if command.arguments else None
         return PythonEditorConfiguration(
-            interpreter_path=self._interpreter_path(
-                environment.python_command
+            interpreter_path=str(
+                wrapper.path if wrapper else command.executable
             ),
             extra_paths=(
                 self._project.workspace_source_path,
                 str(environment.standard_plugins_path.parent),
             ),
-        )
+        ), wrapper
 
-    def _interpreter_path(self, command: QgisCommand) -> str:
-        if not command.arguments:
-            return str(command.executable)
+    def _wrapper(self, command: QgisCommand) -> PythonWrapper:
         command_key = sha256(
             "\0".join(command.invocation()).encode("utf-8")
         ).hexdigest()[:12]
+        base = self._project.root / ".qgsmith" / f"python-{command_key}"
         if os.name == "nt":
-            wrapper_path = (
-                self._project.root / ".qgsmith" / f"python-{command_key}.cmd"
-            )
             command_line = subprocess.list2cmdline(command.invocation())
-            self._write_wrapper(
-                wrapper_path, f"@echo off\n{command_line} %*\n"
+            return PythonWrapper(
+                base.with_suffix(".cmd"), f"@echo off\n{command_line} %*\n"
             )
-            return str(wrapper_path)
-
-        wrapper_path = (
-            self._project.root / ".qgsmith" / f"python-{command_key}.sh"
-        )
         command_line = " ".join(quote(part) for part in command.invocation())
-        self._write_wrapper(
-            wrapper_path, f'#!/bin/sh\nexec {command_line} "$@"\n'
+        return PythonWrapper(
+            base.with_suffix(".sh"),
+            f'#!/bin/sh\nexec {command_line} "$@"\n',
+            0o755,
         )
-        if wrapper_path.stat().st_mode & 0o777 != 0o755:
-            wrapper_path.chmod(0o755)
-        return str(wrapper_path)
-
-    def _write_wrapper(self, path: Path, content: str) -> None:
-        expected = content.replace("\n", os.linesep).encode("utf-8")
-        if (
-            path.is_symlink()
-            or not path.is_file()
-            or path.read_bytes() != expected
-        ):
-            self._writer.write(path, content)

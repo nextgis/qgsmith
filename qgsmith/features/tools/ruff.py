@@ -37,10 +37,20 @@ class RuffConfigurator:
 
     def render(self) -> str:
         """Return the merged Ruff configuration without writing it."""
+        return dumps(self._desired())
+
+    def configured(self) -> bool:
+        """Check owned values, ignoring TOML formatting and comments."""
+        return (
+            self.path.is_file()
+            and self._read().unwrap() == self._desired().unwrap()
+        )
+
+    def _desired(self):
         configuration = self._read()
         ruff = self._table(self._table(configuration, "tool"), "ruff")
         self._update_ruff_table(ruff)
-        return dumps(configuration)
+        return configuration
 
     def _read(self):
         if not self._path.exists():

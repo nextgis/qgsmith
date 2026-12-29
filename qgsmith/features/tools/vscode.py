@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Iterator
+from copy import deepcopy
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from qgsmith.infrastructure.filesystem.text import AtomicTextWriter
 from qgsmith.infrastructure.jsonc import JsoncDocument
 
-from .editor import PythonEditorConfiguration
+from .editor import (
+    PythonEditorConfiguration,
+    PythonWrapper,
+    QgisPythonEditorConfigurationFactory,
+)
 
 if TYPE_CHECKING:
     from qgsmith.features.project.context import ProjectContext
+    from qgsmith.features.qgis.models import QgisEnvironment
 
 ATTACH_CONFIGURATION_NAME = "qgsmith: Attach QGIS"
 MANAGED_EXTRA_PATHS_KEY = "qgsmith.managedPythonAnalysisPaths"
@@ -34,28 +43,93 @@ class VscodeConfigurator:
         )
 
     def update(
-        self, python_configuration: PythonEditorConfiguration
+        self,
+        python_configuration: PythonEditorConfiguration,
+        wrapper: PythonWrapper | None = None,
     ) -> tuple[Path, Path]:
-        """Update qgsmith-managed settings and launch configuration."""
-        settings = self._settings.read()
-        launch = self._launch.read()
-        self._update_settings(settings, python_configuration)
-        self._update_launch(launch)
-        settings_content = self._settings.render(settings)
-        launch_content = self._launch.render(launch)
-        outputs = (
-            (self._settings.path, settings_content),
-            (self._launch.path, launch_content),
-        )
-        self._writer.write_many(
-            tuple(
-                (path, content)
-                for path, content in outputs
-                if not path.is_file()
-                or path.read_text(encoding="utf-8") != content
-            )
-        )
+        """Apply managed settings and an optional wrapper as one group."""
+        changes = self.changes(python_configuration)
+        modes: dict[Path, int] = {}
+        if wrapper is not None and wrapper.needs_write():
+            changes += ((wrapper.path, wrapper.content),)
+            if wrapper.mode is not None:
+                modes[wrapper.path] = wrapper.mode
+        self._writer.write_many(changes, modes=modes)
         return self._settings.path, self._launch.path
+
+    def configure(
+        self,
+        factory: QgisPythonEditorConfigurationFactory,
+        environment: QgisEnvironment,
+    ) -> tuple[Path, Path]:
+        """Configure VS Code and roll back file updates if a write fails."""
+        configuration, wrapper = factory.plan(environment)
+        return self.update(configuration, wrapper)
+
+    def changes(
+        self, python_configuration: PythonEditorConfiguration
+    ) -> tuple[tuple[Path, str], ...]:
+        """Return only files that would change, preserving equivalent JSONC."""
+        return tuple(self._documents(python_configuration))
+
+    def _documents(
+        self, configuration: PythonEditorConfiguration
+    ) -> Iterator[tuple[Path, str]]:
+        documents = (
+            (
+                self._settings,
+                partial(
+                    self._update_settings, python_configuration=configuration
+                ),
+            ),
+            (self._launch, self._update_launch),
+        )
+        for document, update in documents:
+            if document.path.resolve() != document.path:
+                raise ValueError(
+                    f"Unsafe VS Code configuration: {document.path}"
+                )
+            original = document.read()
+            desired = deepcopy(original)
+            update(desired)
+            if original != desired:
+                yield document.path, document.render(desired)
+
+    def configured(self) -> bool:
+        """Validate the managed JSONC settings and the QGIS attach entry."""
+        settings, launch = self._settings.read(), self._launch.read()
+        interpreter = settings.get("python.defaultInterpreterPath")
+        if (
+            not isinstance(interpreter, str)
+            or not interpreter
+            or not Path(interpreter).is_file()
+        ):
+            return False
+        if os.name != "nt" and not os.access(interpreter, os.X_OK):
+            return False
+        managed = settings.get(MANAGED_EXTRA_PATHS_KEY, [])
+        if not isinstance(managed, list) or not all(
+            isinstance(path, str) for path in managed
+        ):
+            raise ValueError(
+                f"Invalid {MANAGED_EXTRA_PATHS_KEY} in settings.json"
+            )
+        copied_settings, copied_launch = dict(settings), dict(launch)
+        if isinstance(launch.get("configurations"), list):
+            copied_launch["configurations"] = list(launch["configurations"])
+        self._update_settings(
+            copied_settings,
+            PythonEditorConfiguration(
+                interpreter,
+                tuple(managed),
+            ),
+        )
+        self._update_launch(copied_launch)
+        return (
+            self._project.workspace_source_path in managed
+            and copied_settings == settings
+            and copied_launch == launch
+        )
 
     def _update_settings(
         self,

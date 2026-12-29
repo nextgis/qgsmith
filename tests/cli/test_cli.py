@@ -823,13 +823,18 @@ def test_uninstall_cli_decline_retains_files_and_no_input_does_not_read(
 @pytest.mark.parametrize(
     "group,commands",
     [
-        ("project", "create setup build"),
+        ("project", "create setup info check build clean"),
         ("plugin", "install uninstall"),
         ("package", "build info check publish"),
-        ("tools", "setup"),
+        ("tools", "list setup check"),
         ("qgis", "list"),
-        ("forms", "compile"),
-        ("i18n", "setup add update check stats compile convert merge extract"),
+        ("forms", "list check compile"),
+        ("resources", "list check compile"),
+        (
+            "i18n",
+            "setup add list remove update check stats "
+            "compile convert merge extract",
+        ),
     ],
 )
 def test_help_on_all_registered_levels(group, commands, tmp_path, monkeypatch):

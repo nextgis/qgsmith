@@ -10,7 +10,7 @@ from typing import NoReturn
 import typer
 from typer.core import TyperArgument, TyperCommand, TyperGroup
 
-from qgsmith.features.build.output import BuildCommitError
+from qgsmith.features.build.output import BuildCommitError, CleanBuildError
 from qgsmith.infrastructure.filesystem.atomic import CommitError
 
 from .logging_path import validate_log_path
@@ -72,7 +72,7 @@ class CommandHelp:
         for heading, names in (
             ("Development", ("project", "plugin", "package", "tools")),
             ("QGIS", ("qgis",)),
-            ("Components", ("forms", "i18n")),
+            ("Components", ("forms", "resources", "i18n")),
         ):
             rows = (
                 (name, self.commands[name].help)
@@ -244,6 +244,19 @@ class HelpCommand(CommandHelp, TyperCommand):
             output.diagnostic("error", "Operation interrupted.", "red")
             raise typer.Exit(1) from None
         except _OPERATION_ERRORS as error:
+            if isinstance(error, CleanBuildError):
+                removed = [str(path) for path in error.removed]
+                updated = [str(path) for path in error.updated]
+                error = PartialFailure(
+                    f"{message(error)}. Fix the failure and rerun the build.",
+                    data={"removed": removed, "updated": updated},
+                    text="\n".join(
+                        [
+                            *(f"Removed {message(path)}" for path in removed),
+                            *(f"Updated {message(path)}" for path in updated),
+                        ]
+                    ),
+                )
             if (
                 isinstance(error, (BuildCommitError, CommitError))
                 and error.updated

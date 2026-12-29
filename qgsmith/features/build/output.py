@@ -1,11 +1,14 @@
 import os
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from qgsmith.features.project.clean import ProjectCleaner
 from qgsmith.features.project.context import ProjectContext
+from qgsmith.features.project.editable_targets import EditableTargets
 from qgsmith.infrastructure.filesystem.atomic import CommitError
 
+from ._generation import Generation
 from .builder import BuildError, BuildResult, PluginBuilder
 from .destination import check_package_destination
 from .publication import BuildPublication
@@ -19,6 +22,15 @@ class BuildCommitError(BuildError):
         self.updated = error.updated
 
 
+class CleanBuildError(BuildError):
+    """Report files removed or published before a clean build failed."""
+
+    def __init__(self, error: BaseException, removed: list[Path]):
+        super().__init__(str(error) or "Build interrupted")
+        self.removed = removed
+        self.updated = error.updated if isinstance(error, CommitError) else []
+
+
 class BuildDirectory:
     """Publish the build payload and keep it locked while it is consumed."""
 
@@ -30,10 +42,22 @@ class BuildDirectory:
             else project.output_directory("build", "build")
         )
 
-    def build(self, *, release: bool = False) -> tuple[BuildResult, Path]:
-        """Build and write a payload; return its manifest and output root."""
+    def build(
+        self,
+        *,
+        release: bool = False,
+        force: bool = False,
+        clean: bool = False,
+    ) -> tuple[BuildResult, Path]:
+        """Publish the shared payload and return its manifest and root.
+
+        :param force: Run generators again, preserving ownership checks.
+        :param clean: Remove only verified build files before generation.
+        """
         try:
-            with self.prepared(release=release) as result:
+            with self.prepared(
+                release=release, force=force, clean=clean
+            ) as result:
                 return result, self.root
         except CommitError as error:
             raise BuildCommitError(error) from error
@@ -45,26 +69,115 @@ class BuildDirectory:
         self,
         *,
         release: bool = False,
+        force: bool = False,
+        clean: bool = False,
         check_inputs: Callable[[frozenset[Path]], None] | None = None,
+        before_publish: Callable[[], None] | None = None,
     ) -> Iterator[BuildResult]:
-        """Validate inputs, publish the payload, and hold the build lock."""
+        """Publish the payload and hold the build lock while consuming it.
+
+        :param force: Bypass generator reuse, preserving ownership checks.
+        :param clean: Remove only verified build files before generation.
+        :param check_inputs: Additional input validation for consumers.
+        :param before_publish: Validate the consumer after generation.
+        """
         self._check_output()
-        result = PluginBuilder(self._project).build(
-            release=release, output=self.root, check_inputs=check_inputs
-        )
         publication = BuildPublication(self._project, self.root)
-        if publication.lock_path in {path.resolve() for path in result.inputs}:
-            raise BuildError(
-                f"Build lock conflicts with an input: {publication.lock_path}"
+        builder = PluginBuilder(self._project)
+        removed: list[Path] = []
+        preserved: set[Path] = set()
+        editable = EditableTargets(self._project.root)
+
+        with ExitStack() as stack, self._report_clean_failure(removed):
+            # Validate the input set before creating the lock file. A fresh
+            # build can finish compilation before creating any output at all.
+            locked = False
+
+            def clean_outputs(inputs: set[Path]) -> None:
+                if not locked:
+                    return
+                cleaner = ProjectCleaner(self._project, build_output=self.root)
+                result = cleaner.clean_build_locked(inputs)
+                removed.extend(entry.path for entry in result.removed)
+                preserved.update(entry.path for entry in result.skipped)
+                if result.failed:
+                    details = "; ".join(
+                        f"{item.path}: {item.reason}" for item in result.failed
+                    )
+                    raise BuildError(
+                        f"Could not clean build outputs: {details}"
+                    )
+
+            generation = Generation(
+                self._project,
+                publication,
+                reuse=False,
+                before_generation=clean_outputs if clean else None,
             )
-        with publication.locked():
-            payload = {
-                path: source.read_bytes()
-                for path, source in result.mapping.items()
-            }
-            payload.update(result.generated())
-            publication.publish(payload, inputs=result.inputs, prune=True)
+
+            def guard(inputs: frozenset[Path]) -> None:
+                nonlocal locked
+                publication.check_inputs(inputs)
+                if check_inputs is not None:
+                    check_inputs(inputs)
+                if not locked and publication.has_state():
+                    stack.enter_context(editable.locked())
+                    preserved.update(editable.read())
+                    stack.enter_context(publication.locked())
+                    locked = True
+                    generation.reuse = not (force or clean)
+
+            result = builder.build(
+                release=release,
+                output=self.root,
+                check_inputs=guard,
+                generation=generation,
+            )
+            if before_publish is not None:
+                before_publish()
+            if not locked:
+                stack.enter_context(editable.locked())
+                preserved.update(editable.read())
+                stack.enter_context(publication.locked())
+            generation.verify_inputs()
+            self._publish(publication, result, generation, preserved)
             yield result
+
+    @staticmethod
+    @contextmanager
+    def _report_clean_failure(removed: list[Path]) -> Iterator[None]:
+        try:
+            yield
+        except (
+            BuildError,
+            ValueError,
+            OSError,
+            RuntimeError,
+            KeyboardInterrupt,
+        ) as error:
+            if removed:
+                raise CleanBuildError(error, removed) from error
+            raise
+
+    @staticmethod
+    def _publish(
+        publication: BuildPublication,
+        result: BuildResult,
+        generation: Generation,
+        preserved: set[Path],
+    ) -> None:
+        payload = {
+            path: source.read_bytes()
+            for path, source in result.mapping.items()
+        }
+        payload.update(result.generated())
+        publication.publish(
+            payload,
+            inputs=result.inputs,
+            prune=True,
+            fingerprints=generation.fingerprints,
+            preserve=preserved,
+        )
 
     def _check_output(self) -> None:
         try:

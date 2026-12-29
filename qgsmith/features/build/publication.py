@@ -79,26 +79,36 @@ class BuildPublication:
                 raise ValueError(f"Build output is locked: {path}") from error
             yield
 
+    def has_state(self) -> bool:
+        """Detect existing state without opening it or creating a lock."""
+        return any(
+            path.exists() or path.is_symlink()
+            for path in (self.lock_path, self.receipt, self.pending)
+        )
+
     def publish(
         self,
         payload: Mapping[Path, bytes],
         *,
         inputs: Set[Path] = frozenset(),
         prune: bool = False,
+        fingerprints: Mapping[Path, str] | None = None,
+        preserve: Set[Path] = frozenset(),
     ) -> None:
-        """Publish files under the lock and optionally prune stale outputs."""
-        inputs = {path.resolve() for path in inputs}
-        if {self.receipt, self.lock_path} & inputs or any(
-            path.is_relative_to(self.pending) for path in inputs
-        ):
-            raise ValueError("Build state would overwrite a build input")
+        """Publish files under the lock and optionally prune stale outputs.
+
+        :param fingerprints: Successful generator keys for payload files.
+            Recovery drops keys for interrupted writes and preserves ownership
+            only when the journal confirms it.
+        """
+        inputs = self.check_inputs(inputs)
         original, owned = self._read_receipt()
         original = self._recover(original, owned)
         changes = [
             self._prepare(path, data, owned, inputs)
             for path, data in sorted(payload.items())
         ]
-        stale = self._stale(owned, payload, inputs) if prune else []
+        stale = self._stale(owned, payload, inputs | preserve) if prune else []
         updated = [
             change for change in changes if change.original != change.data
         ]
@@ -112,10 +122,86 @@ class BuildPublication:
                 except (ValueError, OSError) as recovery_error:
                     raise error from recovery_error
                 raise
-            original = self._recover(original, owned)
-        self._prune(stale, owned)
-        if original != self._receipt_data(owned):
-            self._save(original, owned)
+            try:
+                original = self._recover(original, owned)
+            except (OSError, ValueError) as error:
+                raise CommitError(
+                    error, [change.target for change in updated]
+                ) from error
+        published = [change.target for change in updated]
+        self._prune(stale, owned, published)
+        entries = self._fingerprints(original)
+        if prune:
+            entries = {
+                path: key
+                for path, key in entries.items()
+                if self.root / path in preserve
+            }
+        entries.update(fingerprints or {})
+        entries = {path: entries[path] for path in owned if path in entries}
+        if original != self._receipt_data(owned, entries):
+            try:
+                self._save(original, owned, entries)
+            except (OSError, ValueError) as error:
+                if published:
+                    raise CommitError(error, published) from error
+                raise
+
+    def check_inputs(self, inputs: Set[Path]) -> set[Path]:
+        """Resolve inputs and reject overlaps with publication state."""
+        resolved = {path.resolve() for path in inputs}
+        if {self.receipt, self.lock_path} & resolved or any(
+            path.is_relative_to(self.pending) for path in resolved
+        ):
+            raise ValueError("Build state would overwrite a build input")
+        return resolved
+
+    def check_generator_targets(
+        self, targets: Set[Path], inputs: Set[Path]
+    ) -> None:
+        """Reject unsafe paths before invoking a generator for them."""
+        for relative in sorted(targets):
+            path = self._target(relative)
+            if path in inputs:
+                raise ValueError(
+                    f"Build output would overwrite a build input: {path}"
+                )
+            if path.exists() and not path.is_file():
+                raise ValueError(f"Unmanaged build file: {path}")
+
+    def generation_state(self) -> dict[Path, tuple[str, FileIdentity]]:
+        """Read fingerprints and their associated ownership records."""
+        # A partial publication proves ownership but not successful generation.
+        self._safe(self.pending)
+        if self.pending.exists():
+            return {}
+        original, owned = self._read_receipt()
+        return {
+            path: (key, owned[path])
+            for path, key in self._fingerprints(original).items()
+            if path in owned
+        }
+
+    def read_generated(
+        self, relative: Path, owner: FileIdentity
+    ) -> bytes | None:
+        """Read an output only while it matches the receipt's identity."""
+        return self._owned_bytes(self._target(relative), owner, frozenset())
+
+    def _fingerprints(self, receipt: bytes | None) -> dict[Path, str]:
+        if receipt is None:
+            return {}
+        raw = json.loads(receipt).get("generators", {})
+        if not isinstance(raw, dict):
+            return {}
+        try:
+            return {
+                self._state.relative(path): value
+                for path, value in raw.items()
+                if isinstance(value, str) and len(value) == 64
+            }
+        except ValueError:
+            return {}  # Optional cache data never grants ownership.
 
     def _prepare(
         self,
@@ -129,6 +215,8 @@ class BuildPublication:
             raise ValueError(
                 f"Build output would overwrite a build input: {path}"
             )
+        if path.exists() and not path.is_file():
+            raise ValueError(f"Unmanaged build file: {path}")
         before = path.read_bytes() if path.exists() else None
         owner = owned.get(relative)
         if before is not None and (
@@ -138,6 +226,45 @@ class BuildPublication:
         if before is None:
             owned.pop(relative, None)
         return Replacement(path, before, data)
+
+    def check_targets(self, targets: list[Path], inputs: set[Path]) -> None:
+        """Check output ownership without recovering or writing build state."""
+        resolved = self.check_inputs(inputs)
+        for path in (self.lock_path, self.receipt):
+            self._safe(path)
+            if path.exists() and not path.is_file():
+                raise ValueError(f"Build state is not a regular file: {path}")
+        self._safe(self.pending)
+        if self.pending.exists() and not self.pending.is_dir():
+            raise ValueError(
+                f"Build journal is not a directory: {self.pending}"
+            )
+        _, owned = self._read_receipt()
+        if self.pending.is_dir():
+            self._inspect_pending(owned)
+        for path in targets:
+            self._prepare(path, b"", owned, resolved)
+
+    def target_status(self, target: Path, fingerprint: str | None) -> str:
+        """Describe whether a verified output matches its generator inputs."""
+        path = self._target(target)
+        if not path.exists():
+            return "missing"
+        if not path.is_file():
+            return "unmanaged"
+        original, owned = self._read_receipt()
+        if self.pending.is_dir():
+            self._inspect_pending(owned)
+        identity = owned.get(target)
+        if identity is None or not identity.matches(path, path.read_bytes()):
+            return "unmanaged"
+        if (
+            fingerprint is not None
+            and not self.pending.exists()
+            and self._fingerprints(original).get(target) == fingerprint
+        ):
+            return "current"
+        return "outdated"
 
     def _stage(self, changes: list[Replacement]) -> None:
         self._safe(self.pending)
@@ -259,13 +386,23 @@ class BuildPublication:
         self._safe(self.pending)
         if not self.pending.exists():
             return original
+        staged, index_file, records = self._inspect_pending(owned)
+        fingerprints = self._fingerprints(original)
+        for record in records:
+            fingerprints.pop(record.target, None)
+        saved = self._save(original, owned, fingerprints)
+        self._discard_pending(staged, index_file)
+        return saved
+
+    def _inspect_pending(
+        self, owned: dict[Path, FileIdentity]
+    ) -> tuple[dict[str, FileIdentity], FileIdentity, list[PendingFile]]:
+        """Apply journal evidence to in-memory ownership without writing."""
         records, index_file = self._read_index()
         staged = self._pending_files(records, index_file)
         for index, record in enumerate(records):
             self._recover_file(index, record, owned)
-        saved = self._save(original, owned)
-        self._discard_pending(staged, index_file)
-        return saved
+        return staged, index_file, records
 
     def _recover_file(
         self,
@@ -375,6 +512,8 @@ class BuildPublication:
         stale = []
         for relative in sorted(owned.keys() - payload.keys()):
             target = self.root / relative
+            if target in inputs:
+                continue
             data = self._owned_bytes(target, owned[relative], inputs)
             if data is None:
                 owned.pop(relative)
@@ -396,13 +535,20 @@ class BuildPublication:
         return data if owner.matches(target, data) else None
 
     def _prune(
-        self, stale: list[Replacement], owned: dict[Path, FileIdentity]
+        self,
+        stale: list[Replacement],
+        owned: dict[Path, FileIdentity],
+        updated: list[Path],
     ) -> None:
-        for item in stale:
-            item.verify()
-            relative = item.target.relative_to(self.root)
-            if owned.pop(relative).matches(item.target, item.data):
-                item.target.unlink()
+        try:
+            for item in stale:
+                item.verify()
+                relative = item.target.relative_to(self.root)
+                if owned.pop(relative).matches(item.target, item.data):
+                    item.target.unlink()
+                    updated.append(item.target)
+        except (OSError, ValueError) as error:
+            raise CommitError(error, updated) from error
 
     def _read_receipt(self) -> tuple[bytes | None, dict[Path, FileIdentity]]:
         self._safe(self.receipt)
@@ -433,27 +579,34 @@ class BuildPublication:
             )
 
     def _save(
-        self, original: bytes | None, owned: dict[Path, FileIdentity]
+        self,
+        original: bytes | None,
+        owned: dict[Path, FileIdentity],
+        fingerprints: Mapping[Path, str] | None = None,
     ) -> bytes:
-        data = self._receipt_data(owned)
+        data = self._receipt_data(owned, fingerprints)
         commit_files([Replacement(self.receipt, original, data)])
         return data
 
-    def _receipt_data(self, owned: dict[Path, FileIdentity]) -> bytes:
-        return (
-            json.dumps(
-                {
-                    "version": RECEIPT_VERSION,
-                    "project": str(self.project.root),
-                    "files": {
-                        path.as_posix(): astuple(record)
-                        for path, record in sorted(owned.items())
-                    },
-                },
-                indent=2,
-            ).encode("utf-8")
-            + b"\n"
-        )
+    def _receipt_data(
+        self,
+        owned: dict[Path, FileIdentity],
+        fingerprints: Mapping[Path, str] | None = None,
+    ) -> bytes:
+        data: dict[str, object] = {
+            "version": RECEIPT_VERSION,
+            "project": str(self.project.root),
+            "files": {
+                path.as_posix(): astuple(record)
+                for path, record in sorted(owned.items())
+            },
+        }
+        if fingerprints:
+            data["generators"] = {
+                path.as_posix(): key
+                for path, key in sorted(fingerprints.items())
+            }
+        return json.dumps(data, indent=2).encode("utf-8") + b"\n"
 
     def _target(self, relative: Path) -> Path:
         path = self.root / self._state.relative(relative.as_posix())

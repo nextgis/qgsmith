@@ -17,6 +17,7 @@ from qgsmith.features.project.configuration import (
     ConfigurationError,
 )
 from qgsmith.features.project.context import ProjectContext
+from qgsmith.features.project.editable_targets import EditableTargets
 from qgsmith.features.qgis.distribution import environment_distribution
 from qgsmith.features.qgis.selection import (
     QgisEnvironmentSelector,
@@ -33,7 +34,7 @@ class InstallError(RuntimeError):
 
 @dataclass(frozen=True)
 class InstallOptions:
-    """Inputs that control where and how the plugin is installed."""
+    """Select installation mode, regeneration and owned replacement."""
 
     qgis: str | None = None
     output: Path | None = None
@@ -65,9 +66,9 @@ class PluginInstaller:
                 )
             ownership = self._verify_installation(plugin_path)
         if options.editable:
-            self._install_linked(plugin_path, ownership)
+            self._install_linked(plugin_path, ownership, force=options.force)
         else:
-            self._install_copy(plugin_path, ownership)
+            self._install_copy(plugin_path, ownership, force=options.force)
         return plugin_path
 
     def uninstall(
@@ -181,10 +182,10 @@ class PluginInstaller:
             destination.write_bytes(data)
 
     def _install_copy(
-        self, plugin_path: Path, ownership: bytes | None
+        self, plugin_path: Path, ownership: bytes | None, *, force: bool
     ) -> None:
         directory = BuildDirectory(self._project)
-        with directory.prepared() as build:
+        with directory.prepared(force=force) as build:
             self._place_copy(build, directory.root, plugin_path, ownership)
 
     def _place_copy(
@@ -210,9 +211,21 @@ class PluginInstaller:
             self._replace_installation(staging, plugin_path, ownership)
 
     def _install_linked(
-        self, plugin_path: Path, ownership: bytes | None
+        self, plugin_path: Path, ownership: bytes | None, *, force: bool
     ) -> None:
-        build, _ = BuildDirectory(self._project).build()
+        targets = EditableTargets(self._project.root)
+        targets.read()
+        build, _ = BuildDirectory(self._project).build(force=force)
+        with targets.locked():
+            self._place_linked(build, plugin_path, ownership, targets)
+
+    def _place_linked(
+        self,
+        build: BuildResult,
+        plugin_path: Path,
+        ownership: bytes | None,
+        targets: EditableTargets,
+    ) -> None:
         parent = plugin_path.parent
         parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=parent, prefix=".qgsmith-") as temp:
@@ -223,6 +236,7 @@ class PluginInstaller:
             probe.unlink()
             self._stage_and_place(build, staging, self._link)
             self._record_installation(staging, plugin_path)
+            targets.pin(build.mapping.values())
             self._replace_installation(staging, plugin_path, ownership)
 
     def _record_installation(self, staged: Path, destination: Path) -> None:

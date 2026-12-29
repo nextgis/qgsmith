@@ -73,8 +73,9 @@ files=["src/demo/demo/demo_{language}.ts"]""")
 
 def test_command_order_and_errors():
     names = (
-        "setup add update check stats compile convert merge extract".split()
-    )
+        "setup add list remove update check stats "
+        "compile convert merge extract"
+    ).split()
     help_text = run("-h").stdout
     offsets = [
         help_text.index(f" {name} ", help_text.index("Commands"))

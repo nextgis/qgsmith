@@ -18,11 +18,12 @@ class UnsafeLockPath(ValueError):
 
 
 @contextmanager
-def file_lock(path: Path) -> Iterator[None]:
+def file_lock(path: Path, *, existing_only: bool = False) -> Iterator[None]:
     """Acquire an exclusive, nonblocking lock on a persistent file.
 
     The lock is released when the context ends or the process exits.
 
+    :param existing_only: Require an existing lock file without creating one.
     :raises UnsafeLockPath: If the path is unresolved or a symbolic link.
     :raises IsADirectoryError: If the path names a directory.
     :raises LockError: If the operating system cannot grant the lock.
@@ -32,7 +33,7 @@ def file_lock(path: Path) -> Iterator[None]:
         raise UnsafeLockPath(f"Unsafe lock path: {path}")
     if path.is_dir():
         raise IsADirectoryError(f"Lock path is a directory: {path}")
-    with path.open("a+b") as stream:
+    with path.open("r+b" if existing_only else "a+b") as stream:
         stream.seek(0)
         try:
             if os.name == "nt":

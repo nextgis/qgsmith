@@ -9,8 +9,14 @@ from tempfile import NamedTemporaryFile
 
 from qgsmith.features.build.output import BuildDirectory
 from qgsmith.features.build.versions import plugin_version
+from qgsmith.features.project.artifact_receipt import (
+    ArtifactReceipt,
+    regular_file,
+)
 from qgsmith.features.project.context import ProjectContext
 from qgsmith.features.project.paths import filename
+from qgsmith.features.resources.compiler import is_declared_qrc_input
+from qgsmith.infrastructure.filesystem.locking import file_lock
 
 
 class PackError(RuntimeError):
@@ -19,9 +25,11 @@ class PackError(RuntimeError):
 
 @dataclass(frozen=True)
 class PackOptions:
-    """Select an archive output directory for this invocation."""
+    """Select the archive directory, regeneration and build cleanup."""
 
     output: Path | None = None
+    force: bool = False
+    clean: bool = False
 
 
 class PluginPackager:
@@ -32,6 +40,46 @@ class PluginPackager:
 
     def pack(self, options: PackOptions | None = None) -> Path:
         """Write the archive atomically and retain the shared plugin build."""
+        options = options or PackOptions()
+        archive = self.archive_target(options)
+        receipt = self._receipt_for(archive)
+        return self._pack(archive, options, receipt)
+
+    def pack_temporary(self, directory: Path) -> Path:
+        """Build a ZIP in a private directory without a receipt."""
+        options = PackOptions(output=directory)
+        return self._pack(self.archive_target(options), options, None)
+
+    def _pack(
+        self,
+        archive: Path,
+        options: PackOptions,
+        receipt: ArtifactReceipt | None,
+    ) -> Path:
+        build = BuildDirectory(self._project)
+
+        def verify_inputs(inputs: frozenset[Path]) -> None:
+            self._check_inputs(archive, inputs, receipt)
+            if options.clean and receipt is not None:
+                receipt.check_archive(archive)
+
+        def verify_archive() -> None:
+            if receipt is not None:
+                receipt.check_archive(archive)
+
+        with build.prepared(
+            release=True,
+            force=options.force,
+            clean=options.clean,
+            check_inputs=verify_inputs,
+            before_publish=verify_archive,
+        ) as result:
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            self._write_archive(archive, build.root, result.paths(), receipt)
+        return archive
+
+    def archive_target(self, options: PackOptions | None = None) -> Path:
+        """Resolve and validate the archive location without writing it."""
         options = options or PackOptions()
         package = self._project.package_name
         version = self._project.project_settings.get("version", "")
@@ -67,21 +115,62 @@ class PluginPackager:
                 f"Archive output overlaps plugin sources: {archive}"
             )
 
-        def verify_inputs(inputs: frozenset[Path]) -> None:
-            if any(path.resolve() == archive for path in inputs):
-                raise PackError(
-                    f"Archive would overwrite a build input: {archive}"
-                )
-
-        with build.prepared(
-            release=True, check_inputs=verify_inputs
-        ) as result:
-            output.mkdir(parents=True, exist_ok=True)
-            self._write_archive(archive, build.root, result.paths())
         return archive
 
+    def check_inputs(self, archive: Path, inputs: frozenset[Path]) -> None:
+        """Reject input collisions with the archive and its state paths."""
+        self._check_inputs(archive, inputs, self._receipt_for(archive))
+
+    def _check_inputs(
+        self,
+        archive: Path,
+        inputs: frozenset[Path],
+        receipt: ArtifactReceipt | None,
+    ) -> None:
+        resolved = {path.resolve() for path in inputs}
+        if archive in resolved:
+            raise PackError(
+                f"Archive would overwrite a build input: {archive}"
+            )
+        state_paths = (
+            (receipt.archive_receipt(archive), receipt.lock_path)
+            if receipt is not None
+            else ()
+        )
+        if resolved.intersection(state_paths):
+            raise PackError(f"Archive state overlaps a build input: {archive}")
+        for target in (archive, *state_paths):
+            if is_declared_qrc_input(self._project, target):
+                raise PackError(
+                    "Archive output overlaps a declared Qt resource input: "
+                    f"{target}"
+                )
+
+    def _receipt_for(self, archive: Path) -> ArtifactReceipt:
+        try:
+            configured = self._project.output_directory("package", "dist")
+        except ValueError:
+            # An explicit output can be used without a valid default.
+            configured = None
+        state = None
+        if archive.parent != configured:
+            state = self._project.root / ".qgsmith" / "archives"
+            if state.resolve() != state:
+                raise PackError(f"Unsafe archive state directory: {state}")
+        return ArtifactReceipt(
+            self._project.root,
+            archive.parent,
+            self._project.package_name,
+            state,
+        )
+
     @staticmethod
-    def _write_archive(archive: Path, root: Path, paths: list[Path]) -> None:
+    def _write_archive(
+        archive: Path,
+        root: Path,
+        paths: list[Path],
+        receipt: ArtifactReceipt | None,
+    ) -> None:
         with NamedTemporaryFile(dir=archive.parent, delete=False) as stream:
             temporary = Path(stream.name)
         try:
@@ -92,6 +181,19 @@ class PluginPackager:
                     entry.create_system = 3
                     entry.external_attr = (stat.S_IFREG | 0o644) << 16
                     output.writestr(entry, (root / path).read_bytes())
-            temporary.replace(archive)
+            if receipt is None:
+                os.link(temporary, archive)
+                return
+            if receipt.lock_path.parent.resolve() != receipt.lock_path.parent:
+                raise PackError(
+                    f"Unsafe archive state path: {receipt.lock_path}"
+                )
+            receipt.lock_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                regular_file(receipt.lock_path)
+            except FileNotFoundError:
+                pass
+            with file_lock(receipt.lock_path):
+                receipt.publish_archive(archive, temporary)
         finally:
             temporary.unlink(missing_ok=True)

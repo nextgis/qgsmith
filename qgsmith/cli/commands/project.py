@@ -1,4 +1,5 @@
 import shlex
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Annotated
@@ -12,6 +13,7 @@ from qgsmith.cli.runtime import (
     Json,
     LogFile,
     LogLevel,
+    OperationError,
     Output,
     PartialFailure,
     Quiet,
@@ -22,6 +24,7 @@ from qgsmith.cli.runtime import (
 from qgsmith.cli.selection import choose, choose_environment
 from qgsmith.features.build.output import BuildDirectory
 from qgsmith.features.profile.probe import QgisProfile, QgisProfiles
+from qgsmith.features.project.clean import CleanEntry, ProjectCleaner
 from qgsmith.features.project.configuration import (
     Configuration,
     ConfigurationCache,
@@ -29,12 +32,12 @@ from qgsmith.features.project.configuration import (
 )
 from qgsmith.features.project.context import ProjectContext, ProjectLocator
 from qgsmith.features.project.creation.initializer import (
+    CreateInputError,
     CreateOptions,
+    CreationPlan,
     ProjectInitializer,
 )
-from qgsmith.features.project.creation.initializer import (
-    InitError as CreationError,
-)
+from qgsmith.features.project.info import ProjectInfo
 from qgsmith.features.project.setup import (
     EditorSetupError,
     InitError,
@@ -43,6 +46,16 @@ from qgsmith.features.project.setup import (
 )
 
 _CREATE_SETUP_FAILURES = (typer.Abort, *EXPECTED)
+_CREATE_TEMPLATES = {
+    "minimal": "Plugin skeleton",
+    "processing": "Processing provider and example algorithm",
+    "dock": "Dock panel with a Plugins menu entry",
+    "dialog": "Dialog opened from the Plugins menu",
+}
+_CREATE_LAYOUTS = {
+    "root": "Python files at the project root",
+    "src": "Python package under src/",
+}
 
 
 def create_project(
@@ -50,20 +63,44 @@ def create_project(
     name: Annotated[
         str | None, typer.Argument(help="Plugin name and directory to create.")
     ] = None,
-    qgis_min: str = typer.Option(
-        "3.40", "--qgis-min-version", help="Minimum QGIS version."
+    template: str | None = typer.Option(
+        None,
+        "--template",
+        help="minimal (default), processing, dock or dialog.",
     ),
-    qgis_max: str = typer.Option(
-        "4.99", "--qgis-max-version", help="Maximum QGIS version."
+    qgis_min: str | None = typer.Option(
+        None,
+        "--qgis-min-version",
+        help="Minimum QGIS version (default: 3.40).",
     ),
-    with_tests: bool = typer.Option(
-        False, "--with-tests", help="Include a pytest smoke test."
+    qgis_max: str | None = typer.Option(
+        None,
+        "--qgis-max-version",
+        help="Maximum QGIS version (default: 4.99).",
     ),
-    force: bool = typer.Option(
-        False, "--force", "-f", help="Replace generated scaffold files."
+    version: str | None = typer.Option(
+        None, "--version", help="Initial plugin version (default: 0.1.0)."
     ),
-    layout: str = typer.Option(
-        "root", "--layout", help="Source layout: src or root."
+    display_name: str | None = typer.Option(
+        None, "--display-name", help="Name shown in QGIS (default: NAME)."
+    ),
+    description: str | None = typer.Option(
+        None, "--description", help="Short description shown in QGIS."
+    ),
+    about: str | None = typer.Option(
+        None, "--about", help="Long description shown in QGIS."
+    ),
+    author: str | None = typer.Option(
+        None, "--author", help="Plugin author (default: TODO)."
+    ),
+    email: str | None = typer.Option(
+        None, "--email", help="Author email (default: todo@example.com)."
+    ),
+    with_tests: bool | None = typer.Option(
+        None, "--with-tests/--no-tests", help="Include a pytest smoke test."
+    ),
+    layout: str | None = typer.Option(
+        None, "--layout", help="Source layout: src or root (default)."
     ),
     qgis: str | None = typer.Option(
         None, "--qgis", help="QGIS path, version or distribution for --setup."
@@ -74,10 +111,10 @@ def create_project(
     setup: bool = typer.Option(
         False,
         "--setup/--no-setup",
-        help="Prepare QGIS and editor settings after scaffolding.",
+        help="Prepare QGIS and editor settings; skipped by default.",
     ),
     no_input: bool = typer.Option(
-        False, "--no-input", help="Require NAME without asking questions."
+        False, "--no-input", help="Use defaults and require NAME; no prompts."
     ),
     json_output: Json = False,
     quiet: Quiet = False,
@@ -86,34 +123,60 @@ def create_project(
     log_file: LogFile = None,
     log_level: LogLevel = None,
 ) -> None:
-    """Create a minimal QGIS plugin project without creating a venv."""
+    """Create a QGIS plugin from a template without creating a venv."""
     command = invocation(ctx)
-    if name is None:
-        if not ctx.obj.can_prompt(no_input):
-            raise typer.BadParameter("Specify NAME when input is unavailable")
-        name = typer.prompt("Plugin name", err=True)
-    try:
-        ProjectInitializer.source_package_name(name)
-    except CreationError as error:
-        raise typer.BadParameter(str(error), param_hint="NAME") from error
-    if layout not in ("root", "src"):
-        raise typer.BadParameter("Choose src or root", param_hint="--layout")
+    output = ctx.obj
+    interactive = output.can_prompt(no_input)
     if not setup and (qgis or profile):
         raise typer.BadParameter("Use --setup with --qgis or --profile")
+    if name is None and not interactive:
+        raise typer.BadParameter("Specify NAME when input is unavailable")
+    if name is None:
+        name = typer.prompt("Project name", err=True)
+    try:
+        ProjectInitializer.source_package_name(name)
+    except CreateInputError as error:
+        raise typer.BadParameter(str(error), param_hint=error.hint) from error
     destination = command.explicit_project or command.cwd / name
-    output = ctx.obj
-    root = ProjectInitializer().initialize(
-        destination,
-        CreateOptions(
-            name=name,
-            qgis_min_version=qgis_min,
-            qgis_max_version=qgis_max,
-            with_tests=with_tests,
-            force=force,
-            layout=layout,
-            progress=output.detail,
+    defaults = CreateOptions(name, layout="root")
+    text_option = partial(_create_text, interactive)
+    choice_option = partial(_create_choice, output, interactive)
+    options = replace(
+        defaults,
+        template=choice_option(
+            "template", template, _CREATE_TEMPLATES, defaults.template
+        ),
+        layout=choice_option(
+            "layout", layout, _CREATE_LAYOUTS, defaults.layout
+        ),
+        version=text_option("Plugin version", version, defaults.version),
+        display_name=text_option("Display name", display_name, name),
+        description=text_option(
+            "Description", description, defaults.metadata["description"]
+        ),
+        about=text_option("About", about, defaults.about),
+        author=text_option("Author", author, defaults.author),
+        email=text_option("Author email", email, defaults.email),
+        qgis_min_version=text_option(
+            "Minimum QGIS version", qgis_min, defaults.qgis_min_version
+        ),
+        qgis_max_version=text_option(
+            "Maximum QGIS version", qgis_max, defaults.qgis_max_version
+        ),
+        with_tests=(
+            typer.confirm("Include pytest smoke test?", err=True)
+            if interactive and with_tests is None
+            else bool(with_tests)
         ),
     )
+    initializer = ProjectInitializer()
+    try:
+        plan = initializer.plan(destination, options)
+    except CreateInputError as error:
+        raise typer.BadParameter(str(error), param_hint=error.hint) from error
+    if interactive:
+        _confirm_creation(output, plan, options, setup)
+    root = initializer.write(plan, progress=output.detail)
     data = {"path": str(root)}
     text = f"Created QGIS plugin project: {root}"
     if setup:
@@ -145,6 +208,65 @@ def create_project(
         data.update(_setup_data(project, configuration))
         text += "\n" + _setup_text(project, configuration)
     output.result(data, text)
+
+
+def _create_choice(
+    output: Output,
+    interactive: bool,
+    option: str,
+    value: str | None,
+    choices: dict[str, str],
+    default: str,
+) -> str:
+    if value is not None:
+        if value not in choices:
+            raise typer.BadParameter(
+                f"Choose {', '.join(choices)}", param_hint=f"--{option}"
+            )
+        return value
+    if not interactive:
+        return default
+    labels = [f"{name} — {label}" for name, label in choices.items()]
+    index = choose(
+        output,
+        f"Select a {option}",
+        labels,
+        default=tuple(choices).index(default),
+    )
+    return tuple(choices)[index]
+
+
+def _create_text(
+    interactive: bool, label: str, supplied: str | None, default: str
+) -> str:
+    if supplied is not None:
+        return supplied
+    if interactive:
+        return typer.prompt(label, default=default, err=True)
+    return default
+
+
+def _confirm_creation(
+    output: Output, plan: CreationPlan, options: CreateOptions, setup: bool
+) -> None:
+    console = output.console(stderr=True)
+    console.print("Create QGIS plugin project", style="bold")
+    details = (
+        ("Directory", str(plan.root)),
+        ("Python package", plan.package_name),
+        ("QGIS plugin ID", options.name),
+        ("Source directory", plan.source.relative_to(plan.root).as_posix()),
+        ("Template", options.template),
+        ("Pytest smoke test", "Included" if options.with_tests else "Skipped"),
+        ("QGIS setup", "Requested" if setup else "Skipped"),
+    )
+    metadata = tuple(
+        (key.replace("-", " ").capitalize(), value)
+        for key, value in options.metadata.items()
+    )
+    for label, value in (*details, *metadata):
+        console.print(f"  {label}: {message(value)}")
+    typer.confirm("Create project?", err=True, abort=True)
 
 
 def initialize_project(
@@ -188,6 +310,20 @@ def initialize_project(
     )
 
 
+def info_project(
+    ctx: typer.Context,
+    json_output: Json = False,
+    quiet: Quiet = False,
+    color: ColorOption = Color.auto,
+) -> None:
+    """Show metadata, paths, components and saved QGIS selection read-only."""
+    info = ProjectInfo.read(invocation(ctx).project())
+    output = ctx.obj
+    if info.selection_warning:
+        output.warning(info.selection_warning)
+    output.result(_info_data(info), "" if output.json else _info_text(info))
+
+
 def build_project(
     ctx: typer.Context,
     output: Annotated[
@@ -199,6 +335,15 @@ def build_project(
             metavar="PATH",
         ),
     ] = None,
+    force: Annotated[
+        bool, typer.Option("--force", "-f", help="Run all generators again.")
+    ] = False,
+    clean: Annotated[
+        bool,
+        typer.Option(
+            "--clean", help="Remove verified build files before generation."
+        ),
+    ] = False,
     json_output: Json = False,
     quiet: Quiet = False,
     verbose: Verbose = False,
@@ -211,7 +356,9 @@ def build_project(
     project = command.project()
     result = ctx.obj
     with result.progress(f"Building {project.package_name}"):
-        built, root = BuildDirectory(project, command.path(output)).build()
+        built, root = BuildDirectory(project, command.path(output)).build(
+            force=force, clean=clean
+        )
     path = root / project.package_name
     files = built.paths()
     result.detail("Resolved plugin files: " + str(len(files)))
@@ -224,6 +371,228 @@ def build_project(
         "Built",
         f"{path} ({len(files)} files)",
     )
+
+
+def clean_project(
+    ctx: typer.Context,
+    dist: Annotated[
+        bool, typer.Option("--dist", help="Include owned ZIP archives.")
+    ] = False,
+    cache: Annotated[
+        bool,
+        typer.Option(
+            "--cache", help="Include build cache if ownership is verified."
+        ),
+    ] = False,
+    all_outputs: Annotated[
+        bool,
+        typer.Option("--all", help="Include both archives and build cache."),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="Show what would be removed without deleting files.",
+        ),
+    ] = False,
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", "-y", help="Confirm removal without asking."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option(
+            "--no-input", help="Do not read input; deletion requires --yes."
+        ),
+    ] = False,
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
+) -> None:
+    """Remove verified project build outputs after confirmation."""
+    project = invocation(ctx).project()
+    output: Output = ctx.obj
+    cleaner = ProjectCleaner(
+        project, dist=dist or all_outputs, cache=cache or all_outputs
+    )
+    with output.progress(f"Checking build outputs for {project.name}"):
+        plan = cleaner.plan()
+    if dry_run or not plan.files:
+        output.result(
+            _clean_data(dry_run, planned=plan.files, skipped=plan.skipped),
+            _clean_text("Would remove", plan.files, plan.skipped),
+        )
+        return
+    if not yes:
+        if not output.can_prompt(no_input):
+            raise typer.BadParameter(
+                "Specify --yes to clean without input, or use --dry-run"
+            )
+        typer.echo(
+            _clean_text("Would remove", plan.files, plan.skipped), err=True
+        )
+        if not typer.confirm("Delete these files?", default=False, err=True):
+            raise OperationError("Clean cancelled")
+    with output.progress(f"Cleaning build outputs for {project.name}"):
+        result = cleaner.apply(plan)
+    data = _clean_data(
+        False,
+        removed=result.removed,
+        skipped=result.skipped,
+        failed=result.failed,
+    )
+    text = _clean_text(
+        "Removed", result.removed, result.skipped, result.failed
+    )
+    if result.failed:
+        reason = (
+            "Could not remove all selected files. "
+            "Review the paths and rerun --dry-run."
+        )
+        if result.removed:
+            raise PartialFailure(reason, data=data, text=text)
+        output.result(data, text, complete=False)
+        raise OperationError(reason)
+    output.result(data, text)
+
+
+def _clean_data(dry_run: bool, **groups: tuple[CleanEntry, ...]) -> dict:
+    return {
+        "dryRun": dry_run,
+        **{
+            key: [
+                {
+                    "scope": item.scope,
+                    "path": str(item.path),
+                    "reason": item.reason,
+                }
+                for item in groups.get(key, ())
+            ]
+            for key in ("planned", "removed", "skipped", "failed")
+        },
+    }
+
+
+def _clean_text(
+    action: str,
+    entries: tuple[CleanEntry, ...],
+    skipped: tuple[CleanEntry, ...],
+    failed: tuple[CleanEntry, ...] = (),
+) -> str:
+    lines = [f"{action} {message(item.path)}" for item in entries]
+    if not lines:
+        lines.append(
+            "No verified outputs to remove."
+            if not failed
+            else "No files removed."
+        )
+    lines.extend(
+        f"Skipped {message(item.path)}: {message(item.reason)}"
+        for item in skipped
+    )
+    lines.extend(
+        f"Failed {message(item.path)}: {message(item.reason)}"
+        for item in failed
+    )
+    return "\n".join(lines)
+
+
+def _info_data(info: ProjectInfo) -> dict[str, object]:
+    minimum, maximum = info.qgis_bounds or (None, None)
+    target = info.target
+    return {
+        "package": info.project.package_name,
+        "version": info.version,
+        "metadata": info.metadata,
+        "paths": {
+            "root": str(info.project.root),
+            "source": str(info.project.source_root),
+            "pyproject": str(info.project.root / "pyproject.toml"),
+            "configuration": str(info.configuration),
+            "build": str(info.build_directory),
+            "dist": str(info.distribution_directory),
+        },
+        "compatibility": {
+            "qgisMinimumVersion": minimum,
+            "qgisMaximumVersion": maximum,
+            "requiresPython": info.requires_python,
+            "requiresPlugins": info.requires_plugins,
+        },
+        "qgis": {
+            "distribution": target.distribution,
+            "command": target.command.to_dict(),
+        }
+        if target
+        else None,
+        "profile": {"name": target.profile, "path": str(target.profile_dir)}
+        if target
+        else None,
+        # There is no DevTools integration to verify the current session.
+        "devTools": {"status": "unknown"},
+        "components": {
+            "forms": info.forms,
+            "resources": info.resources,
+            "translations": info.catalogs,
+        },
+    }
+
+
+def _info_text(info: ProjectInfo) -> str:
+    project = info.project
+    name = str(info.metadata.get("name", project.name))
+    target = info.target
+    selection = "Unknown" if info.selection_warning else "Not selected"
+    qgis = (
+        f"{target.distribution} ({shlex.join(target.command.invocation())})"
+        if target
+        else selection
+    )
+    profile = (
+        f"{target.profile} ({target.profile_dir})" if target else selection
+    )
+    bounds = " to ".join(info.qgis_bounds) if info.qgis_bounds else "Unknown"
+    plugins = ", ".join(info.requires_plugins) or "None"
+    lines = [
+        name,
+        f"  Package: {project.package_name}",
+        f"  Version: {info.version or 'Unknown'}",
+    ]
+    for key, value in info.metadata.items():
+        if key != "name":
+            text = "\n    ".join(str(value).splitlines())
+            lines.append(f"  {key[0].upper()}{key[1:]}: {text}")
+    lines.extend(
+        (
+            "Paths",
+            f"  Project: {project.root}",
+            f"  Source: {project.source_root}",
+            f"  Metadata configuration: {project.root / 'pyproject.toml'}",
+            f"  Saved selection: {info.configuration}",
+            f"  Build directory: {info.build_directory}",
+            f"  ZIP directory: {info.distribution_directory}",
+            "Compatibility",
+            f"  QGIS: {bounds}",
+            f"  Python: {info.requires_python or 'Not specified'}",
+            f"  Required plugins: {plugins}",
+            "Environment",
+            f"  Selected QGIS: {qgis}",
+            f"  Selected profile: {profile}",
+            "  DevTools: Unknown",
+            "Components",
+            f"  Forms: {', '.join(info.forms) or 'None configured'}",
+            f"  Resources: {', '.join(info.resources) or 'None configured'}",
+        )
+    )
+    if info.catalogs:
+        lines.append("  Translation catalog patterns:")
+        for domain, patterns in info.catalogs.items():
+            lines.append(f"    {domain or 'Default'}: {', '.join(patterns)}")
+    else:
+        lines.append("  Translation catalog patterns: None configured")
+    return "\n".join(lines)
 
 
 def _setup(

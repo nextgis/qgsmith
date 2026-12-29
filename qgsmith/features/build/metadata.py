@@ -2,6 +2,7 @@
 
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from packaging.version import Version
@@ -112,6 +113,7 @@ class MetadataRenderer:
         translations: dict | None = None,
         *,
         strict: bool = False,
+        warn: Callable[[str], None] | None = None,
     ) -> str:
         """Render metadata; strict mode promotes unsuppressed warnings."""
         settings = project.qgsmith_settings
@@ -150,7 +152,7 @@ class MetadataRenderer:
                 )
                 if strict or "unknown-category" in errors:
                     raise MetadataError(message)
-                logging.getLogger(__name__).warning(message)
+                (warn or logging.getLogger(__name__).warning)(message)
             lines["category"] = category
         if "icon" in settings:
             lines["icon"] = icon_path(project).as_posix()

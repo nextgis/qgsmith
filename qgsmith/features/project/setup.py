@@ -170,8 +170,6 @@ class ProjectConfigurator:
         )
 
     def _configure_vscode(self, environment: QgisEnvironment) -> None:
-        VscodeConfigurator(self._project).update(
-            QgisPythonEditorConfigurationFactory(self._project).create(
-                environment
-            )
+        VscodeConfigurator(self._project).configure(
+            QgisPythonEditorConfigurationFactory(self._project), environment
         )

@@ -113,6 +113,9 @@ def test_catalogs_in_zip_and_install(project, text_catalog, monkeypatch):
     )
     data = b"\x00\xffcatalog"
     compiled = []
+    tool = project.root / "qt-tool"
+    tool.write_bytes(b"mock executable")
+    monkeypatch.setattr("shutil.which", lambda name: str(tool))
 
     def compile_catalog(command, **kwargs):
         if command[0] == "lconvert":
@@ -140,7 +143,7 @@ def test_catalogs_in_zip_and_install(project, text_catalog, monkeypatch):
     )
     assert (target / "i18n/maps_ru.qm").read_bytes() == data
     assert stale.read_bytes() == b"old"
-    assert compiled == [source, source]
+    assert compiled == [source]
 
 
 @pytest.mark.parametrize("operation", ["pack", "install", "editable"])
@@ -319,6 +322,7 @@ def test_toml_resource_xml_is_removed_on_compiler_error(project, monkeypatch):
         raise CalledProcessError(1, command, stderr="test failure")
 
     monkeypatch.setattr("subprocess.run", fail)
-    with pytest.raises(ValueError, match="test failure"):
+    with pytest.raises(ValueError, match=r"rcc failed \(exit 1\)") as error:
         collection.compile()
+    assert "test failure" not in str(error.value)
     assert len(temporary) == 1 and not temporary[0].exists()

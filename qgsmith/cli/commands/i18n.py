@@ -27,10 +27,27 @@ from qgsmith.cli.runtime import (
 from qgsmith.cli.runtime import (
     Output as CommandOutput,
 )
+from qgsmith.cli.tables import Column
+from qgsmith.features.build._generation import Generation
+from qgsmith.features.build.builder import PluginBuilder
+from qgsmith.features.build.publication import BuildPublication
 from qgsmith.features.build.staging import StagedDelivery
 from qgsmith.features.build.translation_checks import check_translation_release
+from qgsmith.features.i18n.catalogs.project import analyze
+from qgsmith.features.i18n.catalogs.reader import Snapshot
+from qgsmith.features.i18n.catalogs.removal import (
+    plan_removal,
+    remove_catalogs,
+)
 from qgsmith.features.i18n.catalogs.update import CatalogUpdate, add_catalog
 from qgsmith.features.i18n.checks.project import analyze_command
+from qgsmith.features.i18n.compilation.compiler import (
+    Delivery,
+    QtToolchain,
+    RuntimeCatalog,
+    catalog_partitions,
+    qm_target,
+)
 from qgsmith.features.i18n.exchange.merge import CatalogMerge
 from qgsmith.features.i18n.exchange.operations import (
     BatchExchange,
@@ -43,6 +60,7 @@ from qgsmith.features.project.context import (
     ProjectContext,
     ProjectNotFoundError,
 )
+from qgsmith.features.project.metadata import metadata_files
 from qgsmith.infrastructure.filesystem.atomic import CommitError
 
 
@@ -408,6 +426,220 @@ def add(
         )
     ctx.obj.result(
         {"path": str(path), "configured": configured}, f"Created {path}"
+    )
+
+
+def list_catalogs(
+    ctx: typer.Context,
+    domain: Domains = None,
+    language: Language = None,
+    tool: str = typer.Option(
+        "lrelease", "--lrelease", help="Qt lrelease executable to compare."
+    ),
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
+) -> None:
+    """List configured catalogs and the state of their compiled outputs."""
+    project = invocation(ctx).project()
+    result = analyze(
+        project, domain=domain, language=language, catalog_action="stats"
+    )
+    if not result.complete:
+        raise ValueError(result.errors())
+    root = project.output_directory("build", "build")
+    publication = BuildPublication(project, root)
+    planned = _qm_inventory(project, publication, tool)
+    snapshots = result.catalogs.snapshots
+    active_ids = {
+        snapshot.domain
+        for snapshot in snapshots.values()
+        if next(snapshot.catalog.active_ids(), None) is not None
+    }
+    if any(snapshot.accepts_ids for snapshot in snapshots.values()):
+        sources = analyze(project, domain=domain)
+        if sources.complete:
+            active_ids.update(sources.id_owners.values())
+    rows = [
+        _catalog_row(project, publication, path, snapshot, active_ids, planned)
+        for path, snapshot in snapshots.items()
+    ]
+    text = [
+        (row["language"], row["domain"] or "-", row["catalog"], row["status"])
+        for row in rows
+    ]
+    ctx.obj.table(
+        rows,
+        (
+            Column("Language"),
+            Column("Domain"),
+            Column("Catalog"),
+            Column("Compilation"),
+        ),
+        text,
+        empty="No catalogs configured.",
+    )
+
+
+def _qm_inventory(
+    project: ProjectContext, publication: BuildPublication, tool: str
+) -> dict[str, dict[Path, str]]:
+    result = analyze(
+        project, catalog_action="compare", output=publication.root
+    )
+    if not result.complete or not (
+        result.catalogs.snapshots or result.id_owners
+    ):
+        return {}
+    generation = Generation(project, publication, reuse=False)
+    inputs = result.inputs | metadata_files(project)
+    package = Path(project.package_name)
+    qt = QtToolchain(tool)
+    try:
+        delivery = Delivery.prepare(result)
+        planned = {name: {} for name in delivery.catalogs}
+        for name, path, part in delivery.catalog_inputs(project):
+            target = package / path
+            data = RuntimeCatalog(part.catalog).render()
+            planned[name][target] = generation.status(
+                target, **PluginBuilder.qm_fingerprint(inputs, data, qt)
+            )
+    except ValueError:
+        # A readable catalog can still fail delivery validation. Do not mark
+        # its existing output current when no compilable plan can be made.
+        return {}
+    return planned
+
+
+def _catalog_row(
+    project: ProjectContext,
+    publication: BuildPublication,
+    path: str,
+    snapshot: Snapshot,
+    active_ids: set[str],
+    planned: dict[str, dict[Path, str]],
+) -> dict:
+    if path in planned:
+        statuses = planned[path]
+    else:
+        relative = (project.root / path).relative_to(project.source_root)
+        parts = catalog_partitions(
+            snapshot, ids_active=snapshot.domain in active_ids
+        )
+        targets = [
+            Path(project.package_name) / qm_target(relative, part.policy)
+            for part in parts
+        ]
+        statuses = {
+            target: publication.target_status(target, None)
+            for target in targets
+        }
+    outputs = [
+        {
+            "path": str((publication.root / target).relative_to(project.root)),
+            "status": status,
+        }
+        for target, status in statuses.items()
+    ]
+    status = (
+        ", ".join(dict.fromkeys(item["status"] for item in outputs))
+        or "not compiled"
+    )
+    return {
+        "language": snapshot.catalog.language,
+        "domain": snapshot.domain,
+        "catalog": path,
+        "status": status,
+        "outputs": outputs,
+    }
+
+
+def remove_language(
+    ctx: typer.Context,
+    language: Annotated[
+        str,
+        typer.Argument(
+            callback=locale_option, help="Exact language or locale to remove."
+        ),
+    ],
+    domain: Domains = None,
+    dry_run: Preview = False,
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Confirm removal of the listed catalogs."
+    ),
+    no_input: bool = typer.Option(
+        False, "--no-input", help="Do not ask for confirmation."
+    ),
+    json_output: Json = False,
+    quiet: Quiet = False,
+    verbose: Verbose = False,
+    color: ColorOption = Color.auto,
+    log_file: LogFile = None,
+    log_level: LogLevel = None,
+) -> None:
+    """Permanently remove selected source catalogs after confirmation."""
+    project = invocation(ctx).project()
+    plan = plan_removal(project, language, domain)
+    entries = [
+        {
+            "path": str(entry.guard.target),
+            "domain": entry.domain,
+            "language": entry.language,
+            "messages": entry.messages,
+        }
+        for entry in plan
+    ]
+    lines = [
+        f"{item['path']} ({item['messages']} messages; "
+        f"domain: {item['domain'] or 'default'})"
+        for item in entries
+    ]
+    if dry_run:
+        ctx.obj.result(
+            {"catalogs": entries, "removed": []},
+            "\n".join([*lines, "Preview only. No catalogs removed."]),
+        )
+        return
+    if not yes:
+        if not ctx.obj.can_prompt(no_input):
+            raise typer.BadParameter(
+                "Specify --yes to remove catalogs without input, "
+                "or use --dry-run"
+            )
+        typer.echo("\n".join(lines), err=True)
+        if not typer.confirm(
+            "Permanently delete these source catalogs and their translations?",
+            default=False,
+            err=True,
+        ):
+            raise OperationError("Removal cancelled. No catalogs removed.")
+    try:
+        removed = remove_catalogs(plan)
+    except CommitError as error:
+        if not error.updated:
+            raise
+        raise PartialFailure(
+            f"{message(error)}. Check the remaining catalogs before retrying.",
+            data={
+                "catalogs": entries,
+                "removed": list(map(str, error.updated)),
+            },
+            text="\n".join(f"Removed {path}" for path in error.updated),
+        ) from error
+    note = (
+        "Review i18n files and languages in pyproject.toml "
+        "before updating or rebuilding."
+    )
+    ctx.obj.result(
+        {
+            "catalogs": entries,
+            "removed": list(map(str, removed)),
+            "nextStep": note,
+        },
+        "\n".join([*(f"Removed {path}" for path in removed), note]),
     )
 
 

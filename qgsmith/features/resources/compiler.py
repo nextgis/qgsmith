@@ -5,6 +5,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import ClassVar
 from xml.etree import ElementTree as ET
 
 from qgsmith.features.project.context import ProjectContext
@@ -29,9 +30,13 @@ class Collection:
     entries: tuple[Resource, ...]
     qrc: Path | None = None
     xml: bytes = b""
+    directories: tuple[Path, ...] = ()
+    COMPILER: ClassVar[str] = "rcc"
 
     def compile(self) -> str:
         """Run rcc; generated XML is removed even if compilation fails."""
+        if not self.entries and (self.qrc is None or self.directories):
+            return "# This collection contains no resources.\n"
         if self.qrc is not None:
             return self._run(self.qrc)
         with TemporaryDirectory(prefix="qgsmith-rcc-") as temporary:
@@ -42,7 +47,14 @@ class Collection:
     def _run(self, path: Path) -> str:
         try:
             result = subprocess.run(
-                ["rcc", "-g", "python", "--compress-algo", "zlib", str(path)],
+                [
+                    self.COMPILER,
+                    "-g",
+                    "python",
+                    "--compress-algo",
+                    "zlib",
+                    str(path),
+                ],
                 check=True,
                 capture_output=True,
                 encoding="utf-8",
@@ -54,8 +66,10 @@ class Collection:
                 "rcc is not available on PATH; install Qt tools"
             ) from error
         except subprocess.CalledProcessError as error:
-            detail = (error.stderr or error.stdout or "").strip()
-            raise ValueError(f"{self.origin}: rcc failed: {detail}") from error
+            raise ValueError(
+                f"{self.origin}: rcc failed (exit {error.returncode}); "
+                "check the resource files and Qt tools"
+            ) from error
         code, count = re.subn(
             r"^from (?:PySide[26]|PyQt[56]) import QtCore$",
             "from qgis.PyQt import QtCore",
@@ -131,9 +145,15 @@ def _qrc(
     project: ProjectContext, layout: ModuleLayout, path: Path
 ) -> Collection:
     origin = path.relative_to(project.root).as_posix()
-    entries = _qrc_entries(path, origin, _read_qrc(path, origin))
+    root = _read_qrc(path, origin)
+    directories: set[Path] = set()
+    entries = _qrc_entries(path, origin, root, directories)
     return Collection(
-        origin, layout.target(path.stem, path), entries, qrc=path
+        origin,
+        layout.target(path.stem, path),
+        entries,
+        qrc=path,
+        directories=tuple(sorted(directories)),
     )
 
 
@@ -142,20 +162,25 @@ def _read_qrc(path: Path, origin: str) -> ET.Element:
         root = ET.parse(path).getroot()
     except ET.ParseError as error:
         raise ValueError(f"{origin}: {error}") from error
+    except LookupError as error:
+        # ElementTree raises a plain LookupError for unknown XML encodings.
+        if type(error) is not LookupError:
+            raise
+        raise ValueError(f"{origin}: {error}") from error
     if root.tag != "RCC" or any(group.tag != "qresource" for group in root):
         raise ValueError(f"{origin}: expected RCC with qresource elements")
     return root
 
 
 def _qrc_entries(
-    path: Path, origin: str, root: ET.Element
+    path: Path, origin: str, root: ET.Element, directories: set[Path]
 ) -> tuple[Resource, ...]:
     seen = {}
     entries = (
         (group.get("lang", ""), entry)
         for group in root
         for node in group
-        for entry in _qrc_files(path, origin, group, node)
+        for entry in _qrc_files(path, origin, group, node, directories)
     )
     for language, entry in entries:
         identity = (entry.qt_path, language)
@@ -177,7 +202,11 @@ def _qrc_source(path: Path, origin: str, node: ET.Element) -> Path:
 
 
 def _qrc_files(
-    path: Path, origin: str, group: ET.Element, node: ET.Element
+    path: Path,
+    origin: str,
+    group: ET.Element,
+    node: ET.Element,
+    directories: set[Path],
 ) -> list[Resource]:
     source = _qrc_source(path, origin, node)
     body = (node.text or "").strip()
@@ -188,16 +217,27 @@ def _qrc_files(
     if source.is_file():
         return [Resource(source, _qt_path(prefix, alias))]
     if source.is_dir():
+        tree = _directory_tree(source, frozenset())
+        directories.update(path.resolve() for path in tree)
         return [
             Resource(file, _qt_path(prefix, f"{alias}/{file.name}"))
-            for file in sorted(source.rglob("*"))
-            if file.is_file()
-            and all(
-                not part.startswith(".")
-                for part in file.relative_to(source).parts
-            )
+            for directory in tree
+            for file in sorted(directory.iterdir())
+            if not file.name.startswith(".") and file.is_file()
         ]
     raise ValueError(f"{origin}: invalid or missing resource file: {body}")
+
+
+def _directory_tree(directory: Path, ancestors: frozenset[Path]) -> list[Path]:
+    # Like rcc, follow non-hidden directory links; rglob omits their contents.
+    physical = directory.resolve()
+    if physical in ancestors:
+        raise ValueError(f"Recursive Qt resource directory: {directory}")
+    directories = [directory]
+    for path in sorted(directory.iterdir()):
+        if not path.name.startswith(".") and path.is_dir():
+            directories.extend(_directory_tree(path, ancestors | {physical}))
+    return directories
 
 
 def _declared(
@@ -229,13 +269,15 @@ def _declared(
         )
     origin = f"{key} ({name})"
     base = project.root / relative_path(item.get("base", "."), f"{key}.base")
+    patterns = item.get("files")
     sources = input_files(
         project.root,
-        item.get("files"),
+        patterns,
         f"{key}.files",
         ignored=project.is_in_build_output,
+        allow_empty_globs=True,
     )
-    if not sources or not base.is_dir():
+    if not patterns or not base.is_dir():
         raise ValueError(
             f"{origin} requires input files and an existing base directory"
         )

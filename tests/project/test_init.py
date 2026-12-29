@@ -42,9 +42,9 @@ def test_pyproject_contains_project_and_qgsmith_sections(
     assert data["project"]["name"] == "my-plugin"
     assert data["project"]["version"] == "0.1.0"
     assert data["tool"]["qgsmith"]["requires-qgis"] == ">=3.40,<=4.99"
-    assert data["tool"]["hatch"]["build"]["targets"]["wheel"][
-        "packages"
-    ] == ["src/my_plugin"]
+    assert data["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"] == [
+        "src/my_plugin"
+    ]
 
 
 def test_with_tests_adds_pytest_scaffold(tmp_path: Path) -> None:
@@ -68,18 +68,6 @@ def test_initialize_refuses_existing_pyproject(tmp_path: Path) -> None:
         ProjectInitializer().initialize(
             tmp_path, CreateOptions(name="my-plugin")
         )
-
-
-def test_force_overwrites_generated_files(tmp_path: Path) -> None:
-    (tmp_path / "pyproject.toml").write_text("old\n", encoding="utf-8")
-
-    ProjectInitializer().initialize(
-        tmp_path, CreateOptions(name="my-plugin", force=True)
-    )
-
-    assert "my-plugin" in (tmp_path / "pyproject.toml").read_text(
-        encoding="utf-8"
-    )
 
 
 def test_rejects_invalid_package_name(tmp_path: Path) -> None:

@@ -1,5 +1,7 @@
 from collections.abc import Callable, Mapping
 from fnmatch import fnmatchcase
+from functools import partial
+from glob import has_magic
 from pathlib import Path, PureWindowsPath
 from string import Formatter
 
@@ -72,14 +74,21 @@ def input_files(
     suffix: str = "",
     label: str = "file",
     ignored: Callable[[Path], bool] | None = None,
+    allow_empty_globs: bool = False,
 ) -> list[Path]:
     """Expand project-relative patterns in stable order, skipping outputs."""
     if not isinstance(value, list):
         raise ValueError(f"{key} must be a list of paths")
-    files = set()
-    for pattern in value:
-        files.update(_matches(root, pattern, key, suffix, label, ignored))
-    return sorted(files)
+    expand = partial(
+        _matches,
+        root,
+        key=key,
+        suffix=suffix,
+        label=label,
+        ignored=ignored,
+        allow_empty_globs=allow_empty_globs,
+    )
+    return sorted({path for pattern in value for path in expand(pattern)})
 
 
 def filename(
@@ -122,14 +131,18 @@ def _portable_name(name: str) -> bool:
 def _matches(
     root: Path,
     pattern: object,
+    *,
     key: str,
     suffix: str,
     label: str,
     ignored: Callable[[Path], bool] | None,
+    allow_empty_globs: bool,
 ) -> list[Path]:
     relative = relative_path(pattern, key)
     matches = sorted(root.glob(relative.as_posix())) if relative.parts else []
-    if not matches:
+    if not matches and not (
+        allow_empty_globs and has_magic(relative.as_posix())
+    ):
         raise ValueError(f"No {label} matches {pattern}")
     if ignored is not None:
         matches = [path for path in matches if not ignored(path)]

@@ -67,6 +67,22 @@ exclude=["src/demo/shared/dialogs/**"]
         PluginBuilder(ProjectLocator().discover()).build(release=True)
 
 
+@pytest.mark.parametrize("action", ["check", "compile"])
+def test_excluded_id_form_blocks_component_check_and_compile(project, action):
+    Path("pyproject.toml").write_text(
+        CONFIG
+        + """
+[tool.qgsmith.i18n]
+exclude=["src/demo/shared/dialogs/**"]
+"""
+    )
+    assert run("i18n", "setup").exit_code == 0
+    result = run("forms", action)
+    assert result.exit_code == 1, result.output
+    assert "ID form excluded from translation extraction" in result.stderr
+    assert not Path("build").exists()
+
+
 def test_release_rejects_conflicting_form_target(project):
     (project / "shared/dialogs/panel.ui").write_text(
         '<ui version="4.0"><class>Panel</class>'

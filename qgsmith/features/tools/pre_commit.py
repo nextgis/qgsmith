@@ -72,6 +72,25 @@ class PreCommitConfigurator:
 
     def update(self) -> Path:
         """Write the pre-commit configuration without installing hooks."""
+        self._writer.write(self.path, self.render())
+        return self.path
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def render(self) -> str:
+        """Merge the managed repositories without writing the YAML file."""
+        existing_data = self._desired()
+        return yaml.safe_dump(
+            existing_data, sort_keys=False, allow_unicode=False
+        )
+
+    def configured(self) -> bool:
+        """Compare managed settings independently of YAML formatting."""
+        return self._read() == self._desired()
+
+    def _desired(self) -> dict:
         existing_data = self._read()
         repositories = existing_data.get("repos")
         if repositories is None:
@@ -85,11 +104,7 @@ class PreCommitConfigurator:
         for managed_repository in QGSMITH_REPOSITORIES:
             self._merge_repository(repositories, managed_repository)
 
-        dumped_content = yaml.safe_dump(
-            existing_data, sort_keys=False, allow_unicode=False
-        )
-        self._writer.write(self._path, dumped_content)
-        return self._path
+        return existing_data
 
     def _read(self) -> dict[str, object]:
         if not self._path.exists():

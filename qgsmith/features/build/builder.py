@@ -3,19 +3,32 @@
 import os
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
-from qgsmith.features.forms.compiler import compile_targets, form_targets
+from qgsmith.features.forms.compiler import (
+    compile_form,
+    compile_targets,
+    form_compiler,
+    form_targets,
+    runtime_directory,
+)
+from qgsmith.features.forms.generator import prepare
 from qgsmith.features.i18n.compilation.compiler import (
     Delivery,
+    QtToolchain,
     analyze_delivery,
 )
+from qgsmith.features.i18n.setup import FILES as RUNTIME_FILES
+from qgsmith.features.i18n.setup import RECEIPT as RUNTIME_RECEIPT
 from qgsmith.features.project.context import ProjectContext
 from qgsmith.features.project.metadata import metadata_files
 from qgsmith.features.project.paths import matches, output_path, relative_path
 from qgsmith.features.project.targets import TargetIndex
 from qgsmith.features.resources.compiler import Collection, collections
 
+from ._generation import Generation, GeneratorInputs
 from .metadata import MetadataRenderer, icon_path
 
 _EXCLUDED_DIRECTORIES = {".git", ".venv", "venv", "__pycache__", ".qgsmith"}
@@ -75,14 +88,19 @@ class PluginBuilder:
         strict: bool = False,
         output: Path | None = None,
         check_inputs: Callable[[frozenset[Path]], None] | None = None,
+        generation: Generation | None = None,
     ) -> BuildResult:
         """Return the payload; optionally reject inputs before generation.
 
         The input guard sees configured dependencies first, then the full
         set after translation discovery. It must not change the inputs.
+
+        :param generation: Shared build generator reuse, if writing a build.
         """
         try:
-            return self._build(release, strict, output, check_inputs)
+            return self._build(
+                release, strict, output, check_inputs, generation
+            )
         except (ValueError, OSError, SyntaxError) as error:
             raise BuildError(str(error)) from error
 
@@ -92,33 +110,39 @@ class PluginBuilder:
         strict: bool,
         output: Path | None,
         check_inputs: Callable[[frozenset[Path]], None] | None,
+        generation: Generation | None,
     ) -> BuildResult:
+        mapping, index, forms, resources = self.component_targets(output)
         root = Path(self._project.package_name)
-        mapping, index = self._create_mapping(output)
-        entrypoint = self._project.source_root / "__init__.py"
-        if (
-            mapping.get(root / entrypoint.name) != entrypoint
-            or not entrypoint.is_file()
-        ):
-            raise ValueError(
-                f"Missing or excluded plugin __init__.py: {entrypoint}"
-            )
-        forms = form_targets(self._project)
-        resources = collections(self._project)
-        for path, form in forms:
-            index.add(root / path, str(form))
-        for resource in resources:
-            index.add(root / resource.target, resource.origin)
+        self.check_entrypoint(mapping)
         metadata_path = root / "metadata.txt"
-        index.add(metadata_path, "generated QGIS metadata")
-        inputs = self._inputs(mapping, forms, resources)
+        inputs = self.component_inputs(mapping, forms, resources)
+        if generation is not None:
+            runtime_inputs = {
+                form: self.form_runtime(form) | self.form_references(form)
+                for _, form in forms
+            }
+            inputs.update(
+                path for paths in runtime_inputs.values() for path in paths
+            )
+        else:
+            runtime_inputs = {}
         if check_inputs is not None:
             check_inputs(frozenset(inputs))
         delivery = analyze_delivery(self._project, output=output)
         inputs.update(delivery.analysis.inputs)
         if check_inputs is not None:
             check_inputs(frozenset(inputs))
-        translations = self._compile_translations(delivery, release=release)
+        if generation is not None:
+            targets = mapping.keys() | {root / path for path, _ in forms}
+            targets.update(root / resource.target for resource in resources)
+            targets.add(metadata_path)
+            generation.check_targets(targets, inputs)
+        translations = self._compile_translations(
+            delivery,
+            release=release,
+            generation=generation,
+        )
         for path, origin in delivery.output_origins(
             self._project, translations
         ).items():
@@ -126,12 +150,18 @@ class PluginBuilder:
         metadata = self._metadata.render(
             self._project, delivery.localized_metadata, strict=strict
         )
-        modules = compile_targets(
-            self._project, forms, delivery.analysis.forms, resources=resources
+        modules = self.compile_forms(
+            forms,
+            resources,
+            delivery.analysis.forms,
+            generation,
+            runtime_inputs,
         )
         modules.update(
             {
-                root / resource.target: resource.compile()
+                root / resource.target: self.compile_resource(
+                    resource, generation
+                )
                 for resource in resources
             }
         )
@@ -144,20 +174,182 @@ class PluginBuilder:
             frozenset(inputs),
         )
 
-    def _inputs(
+    def component_targets(
+        self, output: Path | None = None
+    ) -> tuple[
+        dict[Path, Path],
+        TargetIndex,
+        list[tuple[Path, Path]],
+        list[Collection],
+    ]:
+        """Plan forms and resources in the same namespace as plugin files."""
+        root = Path(self._project.package_name)
+        mapping, index = self.source_targets(output)
+        forms = form_targets(self._project)
+        resources = collections(self._project)
+        if output is not None:
+            self.check_resource_inputs(output / root, resources)
+        for path, form in forms:
+            index.add(root / path, str(form))
+        for resource in resources:
+            index.add(root / resource.target, resource.origin)
+        index.add(root / "metadata.txt", "generated QGIS metadata")
+        return mapping, index, forms, resources
+
+    def check_entrypoint(self, mapping: dict[Path, Path]) -> None:
+        """Require the actual plugin entry point in the planned payload."""
+        source = self._project.source_root / "__init__.py"
+        target = Path(self._project.package_name) / source.name
+        if mapping.get(target) != source or not source.is_file():
+            raise ValueError(
+                f"Missing or excluded plugin __init__.py: {source}"
+            )
+
+    def component_inputs(
         self,
         mapping: dict[Path, Path],
         forms: list[tuple[Path, Path]],
         resources: list[Collection],
     ) -> set[Path]:
+        """Return inputs that component publication must never overwrite."""
         inputs = set(mapping.values()) | metadata_files(self._project)
         inputs.add(self._project.root / "pyproject.toml")
         inputs.update(form for _, form in forms)
         for collection in resources:
-            if collection.qrc is not None:
-                inputs.add(collection.qrc)
-            inputs.update(entry.source for entry in collection.entries)
+            inputs.update(self._resource_inputs(collection))
         return inputs
+
+    @staticmethod
+    def check_resource_inputs(
+        package: Path, resources: list[Collection]
+    ) -> None:
+        for resource in resources:
+            inputs = PluginBuilder._resource_inputs(resource)
+            includes_output = any(
+                path.resolve().is_relative_to(package) for path in inputs
+            )
+            scans_output = any(
+                package.is_relative_to(path) for path in resource.directories
+            )
+            if includes_output or scans_output:
+                raise ValueError(f"{resource.origin} includes {package}")
+
+    @staticmethod
+    def _resource_inputs(collection: Collection) -> set[Path]:
+        files = {entry.source for entry in collection.entries}
+        if collection.qrc is not None:
+            files.add(collection.qrc)
+        return files
+
+    def resource_fingerprint(self, resource: Collection) -> GeneratorInputs:
+        return dict(
+            files=self._resource_inputs(resource),
+            tools=(resource.COMPILER,),
+            settings=(
+                resource.origin,
+                sha256(resource.xml).hexdigest(),
+                tuple(
+                    (entry.qt_path, entry.source) for entry in resource.entries
+                ),
+            ),
+        )
+
+    def compile_resource(
+        self, resource: Collection, generation: Generation | None
+    ) -> str:
+        if generation is None:
+            return resource.compile()
+        return generation.text(
+            Path(self._project.package_name) / resource.target,
+            resource.compile,
+            **self.resource_fingerprint(resource),
+        )
+
+    def compile_forms(
+        self,
+        forms: list[tuple[Path, Path]],
+        resources: list[Collection],
+        extracted: set[str],
+        generation: Generation | None,
+        runtime_inputs: dict[Path, set[Path]],
+    ) -> dict[Path, str]:
+        if generation is None:
+            return compile_targets(
+                self._project, forms, extracted, resources=resources
+            )
+        tool = form_compiler(self._project)
+        root = Path(self._project.package_name)
+
+        def compile_one(path: Path, form: Path) -> str:
+            return generation.text(
+                root / path,
+                lambda: compile_form(
+                    self._project,
+                    form,
+                    tool,
+                    extracted,
+                    target=path,
+                    resources=resources,
+                ),
+                **self.form_fingerprint(
+                    form, resources, extracted, runtime_inputs[form]
+                ),
+            )
+
+        return {root / path: compile_one(path, form) for path, form in forms}
+
+    def form_fingerprint(
+        self,
+        form: Path,
+        resources: list[Collection],
+        extracted: set[str],
+        runtime: set[Path],
+    ) -> GeneratorInputs:
+        references = self.form_references(form)
+        layout = tuple(
+            (
+                item.qrc,
+                item.target,
+                tuple(entry.qt_path for entry in item.entries),
+            )
+            for item in resources
+            if references
+        )
+        _, includes = prepare(form.read_bytes())
+        included = (
+            not includes
+            or form.relative_to(self._project.root).as_posix() in extracted
+        )
+        return dict(
+            files=runtime | {form},
+            tools=(form_compiler(self._project),),
+            settings=(layout, included),
+        )
+
+    @staticmethod
+    def form_references(form: Path) -> set[Path]:
+        try:
+            root = ET.parse(form).getroot()
+        except ET.ParseError as error:
+            raise ValueError(f"{form}: {error}") from error
+        return {
+            (form.parent / node.attrib["location"]).resolve()
+            for node in root.findall("resources/include")
+            if node.get("location")
+        }
+
+    def form_runtime(self, form: Path) -> set[Path]:
+        """Include a runtime even if its directory is excluded from scans."""
+        try:
+            _, ids = prepare(form.read_bytes())
+            if not ids:
+                return set()
+            directory, _ = runtime_directory(self._project, form)
+        except (ValueError, ET.ParseError) as error:
+            raise ValueError(f"{form}: {error}") from error
+        if not (directory / RUNTIME_RECEIPT).is_file():
+            raise ValueError(f"{form}: Run qgsmith i18n setup for {directory}")
+        return {directory / name for name in (*RUNTIME_FILES, RUNTIME_RECEIPT)}
 
     def translations(
         self,
@@ -174,11 +366,39 @@ class PluginBuilder:
             raise BuildError(str(error)) from error
 
     def _compile_translations(
-        self, delivery: Delivery, *, release: bool
+        self,
+        delivery: Delivery,
+        *,
+        release: bool,
+        generation: Generation | None = None,
     ) -> dict[Path, bytes]:
-        files = delivery.compile(self._project, release=release)
         root = Path(self._project.package_name)
+        if generation is None:
+            files = delivery.compile(self._project, release=release)
+        else:
+            inputs = delivery.analysis.inputs | metadata_files(self._project)
+
+            def generate(path: Path, data: bytes, tool: QtToolchain) -> bytes:
+                return generation.binary(
+                    root / path,
+                    lambda: tool.compile(data),
+                    **self.qm_fingerprint(inputs, data, tool),
+                )
+
+            files = delivery.compile(
+                self._project, release=release, generate=generate
+            )
         return {root / path: data for path, data in files.items()}
+
+    @staticmethod
+    def qm_fingerprint(
+        inputs: set[Path], data: bytes, tool: QtToolchain
+    ) -> GeneratorInputs:
+        return dict(
+            files=inputs,
+            tools=(tool.compiler, tool.reader),
+            settings=sha256(data).hexdigest(),
+        )
 
     def verify_translations(self, root: Path) -> None:
         delivery, expected = self.translations(release=True)
@@ -212,7 +432,7 @@ class PluginBuilder:
                 )
         if manifest.is_file() and manifest.relative_to(root) not in expected:
             raise ValueError("Unexpected translator manifest")
-        sources, _ = self._create_mapping()
+        sources, _ = self.source_targets()
         resources = {
             Path(self._project.name) / resource.target
             for resource in collections_in_project
@@ -241,10 +461,11 @@ class PluginBuilder:
             if (plugin / "metadata.txt").read_text("utf-8") != text:
                 raise ValueError("Archive translated metadata differs")
 
-    def _create_mapping(
+    def source_targets(
         self,
         output: Path | None = None,
     ) -> tuple[dict[Path, Path], TargetIndex]:
+        """Plan copied payload files without running generators or writing."""
         root = Path(self._project.name)
         data = self._data()
         data.extend(self._project_file("readme"))

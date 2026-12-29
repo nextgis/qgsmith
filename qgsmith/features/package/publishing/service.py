@@ -101,15 +101,16 @@ def snapshot(
 ) -> Iterator[Artifact]:
     """Validate a private copy and retain it if publication is partial."""
     step = stage or (lambda _: nullcontext())
-    if archive is None:
-        with step(f"Building ZIP for {project.package_name}"):
-            archive = PluginPackager(project).pack()
     with TemporaryDirectory() as directory:
         validate_identity(project)
-        root = Path(directory)
-        with step(f"Checking {archive.name}"):
+        root = Path(directory).resolve()
+        if archive is None:
+            with step(f"Building ZIP for {project.package_name}"):
+                path = PluginPackager(project).pack_temporary(root)
+        else:
             path = root / archive.name
             copyfile(archive, path)
+        with step(f"Checking {path.name}"):
             artifact = check(project, path)
             # Adapters receive the working copy, never the recovery copy.
             reserve = root / "verified" / path.name
