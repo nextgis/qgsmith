@@ -28,6 +28,13 @@ share/python-wheels/
 *.egg
 MANIFEST
 
+# Arch Linux makepkg sources and build outputs
+/packaging/archlinux/qgsmith/
+/packaging/archlinux/src/
+/packaging/archlinux/pkg/
+/packaging/archlinux/*.pkg.tar*
+/packaging/archlinux/*.src.tar*
+
 # PyInstaller
 #   Usually these files are written by a python script from a template
 #   before PyInstaller builds the exe, so as to inject date/other infos into it.
