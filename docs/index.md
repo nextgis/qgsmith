@@ -141,6 +141,32 @@ may need manual adjustments. Review the installed package name and catalog
 paths. CI publishing, Transifex, security exemptions and custom Qt commands
 are not imported.
 
+### Extra metadata fields
+
+`[tool.qgsmith.metadata.extra]` adds single-line strings to `[general]` in
+the generated `metadata.txt` for directory builds, installation and ZIPs.
+Standard QGIS fields and case-insensitive duplicates are rejected.
+
+```toml
+[tool.qgsmith.metadata.extra]
+vendor = "NextGIS"
+buildId = "{project.name}-{project.version}-{git.short_commit}"
+commitSha1 = "{git.commit}"
+commitNumber = "{git.count}"
+dateTime = "{build.datetime:%Y-%m-%dT%H:%M:%SZ}"
+```
+
+`project migrate --from pb_tool` supplies the last three templates.
+Other custom fields are imported literally. Use `{{` and `}}` for literal
+braces in hand-written values. Migration preserves existing TOML values.
+
+`{build.date}` and `{build.datetime}` use UTC and honor `SOURCE_DATE_EPOCH`
+in seconds. `{git.datetime}` uses the HEAD commit time. Dates accept a
+format such as `:%Y%m%d`. Git values require a checkout at the project root.
+`{git.branch}` requires an attached branch and `{git.tag}` an exact tag.
+Unavailable Git data skips the affected field with a warning; strict mode
+treats this as an error. Without templates, Git and the clock are unused.
+
 ### Selecting and running QGIS
 
 `qgsmith qgis list` numbers native and Flatpak installations of QGIS and

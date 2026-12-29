@@ -21,6 +21,7 @@ from qgsmith.features.project.metadata import (
     translated_fields,
 )
 
+from .extra_metadata import ExtraMetadata
 from .versions import (
     plugin_dependencies,
     plugin_version,
@@ -34,6 +35,22 @@ FLAGS = {
     "has-server-interface": "server",
     "deprecated": "deprecated",
     "supports-qt6": "supportsQt6",
+}
+
+
+STANDARD_FIELDS = {
+    "author",
+    "email",
+    "version",
+    "qgisminimumversion",
+    "qgismaximumversion",
+    "category",
+    "icon",
+    "plugin_dependencies",
+    "tags",
+    *TEXT_FIELDS.values(),
+    *URL_FIELDS.values(),
+    *(v.lower() for v in FLAGS.values()),
 }
 
 
@@ -126,6 +143,7 @@ class MetadataRenderer:
         *,
         strict: bool = False,
         warn: Callable[[str], None] | None = None,
+        include_extra: bool = True,
     ) -> str:
         """Render metadata, inheriting missing localized author fields.
 
@@ -174,6 +192,12 @@ class MetadataRenderer:
                     raise MetadataError(f"{key} must be a boolean")
                 lines[field] = str(settings[key])
         lines.update(_locales(project, translations or {}, authors))
+        if include_extra:
+            lines.update(
+                ExtraMetadata(project).render(
+                    STANDARD_FIELDS.copy(), strict, warn
+                )
+            )
         return self._serialize(lines)
 
     @staticmethod

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from packaging.version import Version
 
-from qgsmith.features.build.metadata import CATEGORIES, FLAGS
+from qgsmith.features.build.metadata import CATEGORIES, FLAGS, STANDARD_FIELDS
 from qgsmith.features.build.versions import (
     plugin_dependencies,
     plugin_version,
@@ -98,6 +98,8 @@ def parse_metadata(
 def _option_name(option: str) -> str:
     # ConfigParser folds keys by default, but the renderer needs locale case.
     field, separator, suffix = option.partition("[")
+    if not separator and field.lower() not in STANDARD_FIELDS:
+        return option
     return field.lower() + separator + suffix
 
 
@@ -241,6 +243,10 @@ def _set_option(
         dependencies = _dependencies(value, warnings)
         if dependencies:
             settings["requires-plugins"] = dependencies
+    elif re.fullmatch(r"[a-zA-Z_][\w.-]*", field) and value:
+        extra = settings.setdefault("metadata", {}).setdefault("extra", {})
+        literal = single_line(value, field)
+        extra[field] = literal.replace("{", "{{").replace("}", "}}")
     else:
         raise MetadataError("unsupported field")
 

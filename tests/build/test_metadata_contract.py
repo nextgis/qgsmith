@@ -7,6 +7,7 @@ from zipfile import ZipFile
 
 import pytest
 
+from qgsmith.features.build.builder import PluginBuilder
 from qgsmith.features.build.metadata import MetadataRenderer
 from qgsmith.features.build.versions import qgis_bounds
 from qgsmith.features.i18n.compilation.compiler import analyze_delivery
@@ -36,6 +37,66 @@ def project(tmp_path):
             "requires-qgis": ">=3.32,<5",
         },
     )
+
+
+def test_extra_metadata(project, monkeypatch):
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1000000000")
+    project.qgsmith_settings["metadata"] = {
+        "extra": {
+            "buildId": "{project.name}-{project.version}-{build.date:%Y%m%d}",
+            "revision": "{git.commit}",
+        }
+    }
+    warnings = []
+    text = MetadataRenderer().render(project, warn=warnings.append)
+    assert "buildId=maps-1.2.0rc1-20010909" in text
+    assert "revision=" not in text and "revision" in warnings[0]
+    with pytest.raises(MetadataError, match="Git data unavailable"):
+        MetadataRenderer().render(project, strict=True)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("NAME", "custom"),
+        ("tracker", "custom"),
+        ("bad=key", "text"),
+        ("vendor", "{project.__class__}"),
+        ("vendor", "{git.commit!r}"),
+        ("vendor", "{build.datetime:%n}"),
+        ("vendor", "one\nsecond"),
+    ],
+)
+def test_invalid_extra_metadata(project, key, value):
+    project.qgsmith_settings["metadata"] = {"extra": {key: value}}
+    with pytest.raises(MetadataError, match="metadata.extra"):
+        MetadataRenderer().render(project)
+
+
+def test_verify_translated_archive_after_clock_change(project, monkeypatch):
+    project.qgsmith_settings["metadata"] = {
+        "extra": {"stamp": "{build.datetime}"}
+    }
+    (project.source_root / "ru.ts").write_text(
+        '<TS version="2.1" language="ru"/>'
+    )
+    project.qgsmith_settings["i18n"] = {
+        "metadata": True,
+        "files": ["maps/*.ts"],
+    }
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "0")
+    builder = PluginBuilder(project)
+    delivery = analyze_delivery(project)
+    monkeypatch.setattr(builder, "translations", lambda **kw: (delivery, {}))
+    target = project.source_root / "metadata.txt"
+    target.write_text(MetadataRenderer().render(project))
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1000000000")
+    builder.verify_translations(project.root)
+    target.write_text(
+        target.read_text().replace("description=Map", "description=Wrong")
+    )
+    with pytest.raises(ValueError, match="metadata differs"):
+        builder.verify_translations(project.root)
 
 
 def test_localized_documentation_and_video(project):

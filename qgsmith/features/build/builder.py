@@ -485,9 +485,17 @@ class PluginBuilder:
                 raise ValueError(f"Archive translation source differs: {path}")
         if delivery.analysis.metadata_context:
             text = self._metadata.render(
-                self._project, delivery.localized_metadata
+                self._project, delivery.localized_metadata, include_extra=False
             )
-            if (plugin / "metadata.txt").read_text("utf-8") != text:
+            # Build timestamps and Git state may differ at verification time.
+            actual = (plugin / "metadata.txt").read_text("utf-8")
+            extra = self._project.settings("metadata").get("extra", {})
+            standard = "".join(
+                line
+                for line in actual.splitlines(keepends=True)
+                if "=" not in line or line.partition("=")[0] not in extra
+            )
+            if standard != text:
                 raise ValueError("Archive translated metadata differs")
 
     def source_targets(

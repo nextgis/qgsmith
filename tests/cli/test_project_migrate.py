@@ -116,12 +116,12 @@ def test_clean_only_selected_config(plugin, monkeypatch, filename, config):
 def test_preview_metadata_loss_and_keep_original(plugin, monkeypatch):
     target = plugin / "pyproject.toml"
     target.write_text('[project]\nversion="2.0"\n')
-    original = METADATA + "custom=preserve me\n"
+    original = METADATA + "custom[fr]=preserve me\n"
     (plugin / "metadata.txt").write_text(original)
     preview = migrate("--dry-run", "--json")
     warnings = json.loads(preview.stdout)["warnings"]
     assert any("version changed" in w for w in warnings)
-    assert any("custom missing" in w for w in warnings)
+    assert any("custom[fr] missing" in w for w in warnings)
     monkeypatch.setattr(Output, "can_prompt", lambda *_: True)
     result = migrate(answers="y\ny\n")
     assert result.exit_code == 0, result.output
@@ -135,6 +135,29 @@ def test_extra_metadata_section_blocks_cleanup(plugin):
     plan = ProjectMigration(plugin).prepare(Source.metadata)
     assert plan.cleanup_blocked
     assert any("extra metadata sections" in w for w in plan.warnings)
+
+
+def test_pb_metadata_templates_and_static_literals(plugin, monkeypatch):
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "0")
+    (plugin / "metadata.txt").write_text(
+        METADATA + "dateTime=old\ncustomId={git.commit} 50%%\n"
+    )
+    (plugin / "pb_tool.cfg").write_text("[plugin]\nname=maps\n")
+    plan = ProjectMigration(plugin).prepare(Source.pb_tool)
+    assert not plan.cleanup_blocked, plan.warnings
+    plan.apply()
+    extra = plan.document["tool"]["qgsmith"]["metadata"]["extra"]
+    assert extra["commitSha1"] == "{git.commit}"
+    assert extra["commitNumber"] == "{git.count}"
+    assert extra["customId"] == "{{git.commit}} 50%"
+    assert migrate("--yes").exit_code == 0
+    result = runner.invoke(app, ["package", "build"])
+    assert result.exit_code == 0, result.output
+    with ZipFile(plugin / "dist/maps-1.2.3.zip") as archive:
+        text = archive.read("maps/metadata.txt").decode()
+    assert "dateTime=1970-01-01T00:00:00Z" in text
+    assert "customId={git.commit} 50%%" in text
+    assert "commitSha1=" not in text
 
 
 def test_normalized_metadata_allows_cleanup(plugin):

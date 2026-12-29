@@ -5,7 +5,8 @@ from pathlib import Path
 
 from packaging.version import Version
 
-from qgsmith.features.build.metadata import FLAGS
+from qgsmith.features.build.extra_metadata import ExtraMetadata
+from qgsmith.features.build.metadata import FLAGS, STANDARD_FIELDS
 from qgsmith.features.build.versions import (
     plugin_dependencies,
     plugin_version,
@@ -138,4 +139,5 @@ def _metadata(
         if not isinstance(value, bool):
             raise MetadataError(f"{key} must be a boolean")
         result[field] = value
+    result.update(ExtraMetadata(project).render(STANDARD_FIELDS.copy()))
     return result

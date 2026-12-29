@@ -27,6 +27,12 @@ from .nextgis_setup import NextgisSetup, is_builder
 from .pb_tool import package_name, parse_pb_tool
 from .qgis_ci import CONFIG_FILES, parse_qgis_ci
 
+PB_FIELDS = {
+    "commitSha1": "{git.commit}",
+    "commitNumber": "{git.count}",
+    "dateTime": "{build.datetime:%Y-%m-%dT%H:%M:%SZ}",
+}
+
 
 class Source(str, Enum):
     nextgis = "nextgis-setup"
@@ -273,11 +279,31 @@ class ProjectMigration:
             )
             plan.inputs[metadata] = raw
             plan.warnings.extend(warnings)
+            extra = (
+                fields["tool"]["qgsmith"].get("metadata", {}).get("extra", {})
+            )
+            existing_extra = _section(_section(settings, "metadata"), "extra")
+            known = {key.lower() for key in existing_extra}
+            if source == Source.pb_tool:
+                known.update(k.lower() for k in PB_FIELDS)
+            for key in list(extra):
+                if key.lower() in known:
+                    del extra[key]
             plan.merge(fields)
         elif source == Source.metadata:
             if not (settings and existing and self.original):
                 raise ValueError(f"No metadata.txt found in {folder}")
             plan.inputs[plan.target] = self.original
+        if source == Source.pb_tool:
+            existing_extra = _section(_section(settings, "metadata"), "extra")
+            known = {key.lower() for key in existing_extra}
+            imported["metadata"] = {
+                "extra": {
+                    key: value
+                    for key, value in PB_FIELDS.items()
+                    if key.lower() not in known
+                }
+            }
         before = len(plan.warnings)
         plan.merge(config)
         if source == Source.nextgis and len(plan.warnings) > before:
@@ -408,7 +434,9 @@ class ProjectMigration:
             raw = plan.inputs.get(folder / "metadata.txt")
             if raw is not None:
                 ci = source.value in CONFIG_FILES or source == Source.ci
-                _compare_metadata(plan, raw.decode("utf-8-sig"), rendered, ci)
+                _compare_metadata(
+                    plan, raw.decode("utf-8-sig"), rendered, ci, source
+                )
             builder = PluginBuilder(project)
             mapping, _, forms, resources = builder.component_targets()
             builder.check_entrypoint(mapping)
@@ -432,7 +460,7 @@ class ProjectMigration:
 
 
 def _compare_metadata(
-    plan: MigrationPlan, original: str, rendered: str, ci: bool
+    plan: MigrationPlan, original: str, rendered: str, ci: bool, source: Source
 ) -> None:
     """Protect meaningful input values while allowing generated defaults."""
     before, warnings = _read_fields(original, ci)
@@ -442,11 +470,21 @@ def _compare_metadata(
         plan.warnings.append("Cleanup unavailable: extra metadata sections.")
     # A missing experimental flag means a stable plugin to QGIS.
     before.setdefault("experimental", "false")
+    generated = {key.lower(): value for key, value in after.items()}
+    templates = (
+        plan.document["tool"]["qgsmith"].get("metadata", {}).get("extra", {})
+    )
+    dynamic = {
+        k.lower() for k, v in PB_FIELDS.items() if templates.get(k) == v
+    }
+    if source != Source.pb_tool:
+        dynamic.clear()
     for key, value in before.items():
-        if key == "authorname" and value == after.get("author"):
+        actual = generated.get(key.lower())
+        if key.lower() in dynamic and actual is not None:
             continue
-        if _normalized(key, value) != _normalized(key, after.get(key, "")):
-            action = "changed" if key in after else "missing"
+        if _normalized(key, value) != _normalized(key, actual or ""):
+            action = "changed" if actual is not None else "missing"
             plan.warnings.append(
                 f"Cleanup unavailable: {key} {action} in generated "
                 "metadata.txt."

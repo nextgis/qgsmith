@@ -180,6 +180,7 @@ value=1
     data, warnings = parse_metadata(text, ".")
     settings = data["tool"]["qgsmith"]
     assert settings["category"] == "Analysis"
+    assert settings["metadata"]["extra"] == {"custom": "value"}
     assert data["project"]["urls"]["Homepage"].endswith("legacy%20url")
     assert settings["requires-plugins"] == ["Tools", "Style Library==1.0"]
     assert {"locales", "experimental", "supports-qt6"}.isdisjoint(settings)
@@ -188,7 +189,6 @@ value=1
         "category",
         "interpolation",
         "supportsqt6",
-        "custom",
         "author[ru]",
         "description[fr]",
         "tags[es]",
