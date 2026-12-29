@@ -53,7 +53,7 @@ def test_path_provider_uses_qgis_process() -> None:
 def test_glob_provider_is_bounded_to_given_root(tmp_path: Path) -> None:
     executable = tmp_path / "QGIS 3.40" / "bin" / "qgis"
     executable.parent.mkdir(parents=True)
-    executable.touch()
+    executable.touch(mode=0o755)
     provider = GlobPathProvider(tmp_path, "*/bin/qgis", "/opt")
 
     assert tuple(provider.discover()) == (
@@ -63,7 +63,7 @@ def test_glob_provider_is_bounded_to_given_root(tmp_path: Path) -> None:
 
 def test_fixed_provider_classifies_nextgis_environment(tmp_path: Path) -> None:
     executable = tmp_path / "ngqgis.exe"
-    executable.touch()
+    executable.touch(mode=0o755)
     provider = FixedPathProvider(
         (executable,), "C:\\NextGIS", QgisEnvironmentType.NEXTGIS
     )
@@ -76,8 +76,11 @@ def test_fixed_provider_classifies_nextgis_environment(tmp_path: Path) -> None:
 
 
 def test_flatpak_provider_creates_sandbox_command() -> None:
-    def run(*args: object, **kwargs: object) -> CompletedProcess[str]:
-        return CompletedProcess(["flatpak"], 0, "org.qgis.qgis\n", "")
+    def run(args: list[str], **kwargs: object) -> CompletedProcess[str]:
+        assert args[1:] == ["list", "--app", "--columns=ref,installation"]
+        return CompletedProcess(
+            args, 0, "org.qgis.qgis/x86_64/stable\tuser\n", ""
+        )
 
     provider = FlatpakProvider(
         which=lambda executable: "/usr/bin/flatpak", run=run
@@ -87,7 +90,16 @@ def test_flatpak_provider_creates_sandbox_command() -> None:
 
     assert candidates == (
         QgisCandidate(
-            QgisCommand(Path("/usr/bin/flatpak"), ("run", "org.qgis.qgis")),
+            QgisCommand(
+                Path("/usr/bin/flatpak"),
+                (
+                    "run",
+                    "--user",
+                    "--arch=x86_64",
+                    "--branch=stable",
+                    "org.qgis.qgis",
+                ),
+            ),
             "Flatpak",
             QgisEnvironmentType.FLATPAK,
         ),
@@ -96,7 +108,9 @@ def test_flatpak_provider_creates_sandbox_command() -> None:
 
 def test_flatpak_provider_uses_ngqgis_for_nextgis_qgis() -> None:
     def run(*args: object, **kwargs: object) -> CompletedProcess[str]:
-        return CompletedProcess(["flatpak"], 0, "com.nextgis.ngqgis\n", "")
+        return CompletedProcess(
+            ["flatpak"], 0, "com.nextgis.ngqgis/x86_64/stable\tsystem\n", ""
+        )
 
     provider = FlatpakProvider(
         which=lambda executable: "/usr/bin/flatpak", run=run
@@ -106,7 +120,14 @@ def test_flatpak_provider_uses_ngqgis_for_nextgis_qgis() -> None:
         QgisCandidate(
             QgisCommand(
                 Path("/usr/bin/flatpak"),
-                ("run", "--command=ngqgis", "com.nextgis.ngqgis"),
+                (
+                    "run",
+                    "--system",
+                    "--arch=x86_64",
+                    "--branch=stable",
+                    "--command=ngqgis",
+                    "com.nextgis.ngqgis",
+                ),
             ),
             "Flatpak",
             QgisEnvironmentType.NEXTGIS_FLATPAK,
@@ -118,16 +139,68 @@ def test_flatpak_provider_keeps_nextgis_channel_launchers() -> None:
     provider = FlatpakProvider(
         which=lambda _: "/usr/bin/flatpak",
         run=lambda *_args, **_kwargs: CompletedProcess(
-            [], 0, "com.nextgis.ngqgis.ltr\ncom.nextgis.ngqgis.edge\n", ""
+            [],
+            0,
+            "com.nextgis.ngqgis.ltr/x86_64/stable\tsystem\n"
+            "app/com.nextgis.ngqgis.ltr/x86_64/stable\tdefault\n"
+            "com.nextgis.ngqgis.ltr/x86_64/stable\tuser\n"
+            "com.nextgis.ngqgis.edge/aarch64/beta\textra\n"
+            "org.qgis.qgis/x86_64/ltr\tsystem\n"
+            "org.example.QGIS/x86_64/stable\tuser\n",
+            "",
         ),
     )
 
     assert {
-        candidate.command.arguments for candidate in provider.discover()
+        candidate.command.flatpak_selector for candidate in provider.discover()
     } == {
-        ("run", "com.nextgis.ngqgis.ltr"),
-        ("run", "com.nextgis.ngqgis.edge"),
+        "system:com.nextgis.ngqgis.ltr/x86_64/stable",
+        "user:com.nextgis.ngqgis.ltr/x86_64/stable",
+        "extra:com.nextgis.ngqgis.edge/aarch64/beta",
+        "system:org.qgis.qgis/x86_64/ltr",
     }
+    assert len(tuple(provider.discover())) == 4
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX launchers")
+def test_linux_discovers_ltr_native_nextgis_and_path_aliases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = tmp_path / "release/bin/qgis"
+    another = tmp_path / "another/bin/qgis"
+    ltr = tmp_path / ".local/bin/qgis-ltr"
+    nextgis = tmp_path / "opt/NextGIS QGIS Edge/bin/qgis"
+    nextgis_ltr = tmp_path / ".local/opt/nextgis/qgis-ltr/bin/ngqgis"
+    for path in (release, another, ltr, nextgis, nextgis_ltr):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch(mode=0o755)
+    (ltr.parent / "qgis").symlink_to(release)
+    (ltr.parent / "ngqgis").symlink_to(nextgis)
+    (ltr.parent / "qgis_process-ltr").touch(mode=0o755)
+    (ltr.parent / "ngqgis-edge").touch(mode=0o644)
+    monkeypatch.setenv("PATH", f"{release.parent}:{another.parent}")
+    service = QgisDiscoveryService(
+        QgisDiscoveryProviderFactory.for_linux(tmp_path), _Probe()
+    )
+    actual = {
+        item.command.executable.resolve(): item.environment_type
+        for item in service.installations()
+        if item.command.executable.is_relative_to(tmp_path)
+    }
+    assert actual == {
+        release: QgisEnvironmentType.NATIVE,
+        another: QgisEnvironmentType.NATIVE,
+        ltr: QgisEnvironmentType.NATIVE,
+        nextgis: QgisEnvironmentType.NEXTGIS,
+        nextgis_ltr: QgisEnvironmentType.NEXTGIS,
+    }
+    assert len(
+        [
+            item
+            for item in service.installations()
+            if item.command.executable.is_relative_to(tmp_path)
+        ]
+    ) == len(actual)
 
 
 def test_linux_factory_does_not_probe_appimages() -> None:
@@ -168,6 +241,44 @@ def test_windows_factory_includes_qgis_bin_launchers() -> None:
         Path(r"C:\QGIS\bin\qgis-bin.exe"),
         Path(r"C:\QGIS\bin\qgis-ltr-bin.exe"),
     } <= fixed_paths
+
+
+def test_windows_factory_finds_versioned_nextgis_in_program_files(tmp_path):
+    executable = tmp_path / "NextGIS QGIS Edge" / "bin" / "ngqgis.exe"
+    executable.parent.mkdir(parents=True)
+    executable.touch(mode=0o755)
+    providers = QgisDiscoveryProviderFactory.for_windows(
+        {"ProgramFiles": str(tmp_path)}
+    )
+    service = QgisDiscoveryService(providers, _Probe())
+    assert any(
+        item.command.executable == executable
+        and item.environment_type is QgisEnvironmentType.NEXTGIS
+        for item in service.installations()
+    )
+
+
+def test_macos_factory_finds_ltr_and_nextgis_in_user_applications(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / "Applications"
+    ltr = root / "QGIS-LTR.app/Contents/MacOS/QGIS"
+    nextgis = root / "NextGIS QGIS.app/Contents/MacOS/ngqgis"
+    for executable in (ltr, nextgis):
+        executable.parent.mkdir(parents=True)
+        executable.touch(mode=0o755)
+    service = QgisDiscoveryService(
+        QgisDiscoveryProviderFactory.for_macos(), _Probe()
+    )
+    assert {
+        item.command.executable: item.environment_type
+        for item in service.installations()
+        if item.command.executable.is_relative_to(root)
+    } == {
+        ltr: QgisEnvironmentType.NATIVE,
+        nextgis: QgisEnvironmentType.NEXTGIS,
+    }
 
 
 def test_registry_provider_includes_qgis_bin_launchers(tmp_path: Path) -> None:
@@ -496,11 +607,7 @@ def test_service_pairs_nextgis_process_and_deduplicates_launchers() -> None:
 
     assert len(environments) == 1
     assert environments[0].process_command == process.command
-    distinct = service.discover_with_report(distinct_launchers=True)
-    assert [item.command for item in distinct.environments] == [
-        first_launcher.command,
-        second_launcher.command,
-    ]
+    assert service.installations() == (first_launcher,)
 
 
 def test_resolve_python_candidates_finds_windows_standalone(

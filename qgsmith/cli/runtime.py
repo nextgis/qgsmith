@@ -39,7 +39,10 @@ from qgsmith.features.project.creation.initializer import (
 from qgsmith.features.project.metadata import MetadataError
 from qgsmith.features.project.setup import InitError
 from qgsmith.features.qgis.probe import QgisProbeError
-from qgsmith.features.qgis.selection import QgisSelectionError
+from qgsmith.features.qgis.selection import (
+    QgisSelectionError,
+    is_flatpak_selector,
+)
 from qgsmith.features.tools.gitignore import GitignoreDownloadError
 from qgsmith.features.tools.pre_commit import PreCommitInstallationError
 
@@ -130,7 +133,11 @@ class Invocation:
         )
 
     def qgis_selector(self, value: str | None) -> str | None:
-        if value and ("/" in value or "\\" in value):
+        if (
+            value
+            and ("/" in value or "\\" in value)
+            and not is_flatpak_selector(value)
+        ):
             return str((self.cwd / value).resolve())
         return value
 

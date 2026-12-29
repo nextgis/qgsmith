@@ -26,6 +26,32 @@ class QgisCommand:
         """Return a subprocess-safe command invocation."""
         return (str(self.executable), *self.arguments, *arguments)
 
+    @property
+    def installation_selector(self) -> str:
+        """Return the selector accepted by QGIS runtime selection."""
+        return self.flatpak_selector or str(self.executable)
+
+    @property
+    def flatpak_selector(self) -> str | None:
+        """Return the scoped Flatpak ref selector, if discovery pinned it."""
+        if self.arguments[:1] != ("run",):
+            return None
+        scope = None
+        arch = None
+        branch = None
+        for option in self.arguments[1:-1]:
+            if option in ("--user", "--system"):
+                scope = option[2:]
+            elif option.startswith("--installation="):
+                scope = option.removeprefix("--installation=")
+            elif option.startswith("--arch="):
+                arch = option.removeprefix("--arch=")
+            elif option.startswith("--branch="):
+                branch = option.removeprefix("--branch=")
+        if scope and arch and branch:
+            return f"{scope}:{self.arguments[-1]}/{arch}/{branch}"
+        return None
+
     def to_dict(self) -> dict[str, object]:
         """Serialize the command to the QGIS cache format."""
         return {
@@ -63,6 +89,9 @@ class QgisCandidate:
         return self.command.executable.stem.lower() in {
             "qgis_process",
             "ngqgis_process",
+            "qgis_process-ltr",
+            "ngqgis_process-ltr",
+            "ngqgis_process-edge",
         }
 
 

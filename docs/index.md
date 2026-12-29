@@ -1,5 +1,21 @@
 # Translating QGIS plugins with qgsmith
 
+## Arch Linux
+
+With `base-devel` and Git installed, run the following from the repository
+root to build the development package from the upstream `master` branch:
+
+```bash
+cd packaging/archlinux
+makepkg -si
+```
+
+The `qgsmith-git` package installs completions for Bash, Zsh and Fish in
+their system directories. Start a new shell to pick them up. Bash requires
+`bash-completion` for automatic loading. For other installation methods,
+use `qgsmith --show-completion` to inspect the script for your shell or
+`qgsmith --install-completion` to install it for your user.
+
 ## Command-line quick start
 
 Run `qgsmith -h` for command groups, `qgsmith package -h` for a group's
@@ -42,6 +58,15 @@ structure, metadata, Python syntax, forms, resources and translations without
 writing build outputs. Use `--strict` to treat warnings as errors.
 
 ### Selecting and running QGIS
+
+`qgsmith qgis list` shows a selector for each native or Flatpak installation
+of QGIS and NextGIS QGIS. Copy the selector into `qgis info` or `qgis use`.
+Flatpak selectors include the installation scope, application ID, architecture
+and branch. For example, to inspect a system-wide NextGIS LTR installation:
+
+```bash
+qgsmith qgis info system:com.nextgis.ngqgis.ltr/x86_64/stable
+```
 
 Use `qgsmith qgis info` to inspect a runtime and `qgsmith qgis use /usr/bin/qgis`
 to save the selection for the project. Replace the path with your installation.
@@ -133,6 +158,10 @@ the plan unattended, pass `--yes`.
 `package publish --all --dry-run` checks and previews the configured targets;
 `package check --target official --offline` applies the configured official
 target's checks without verifying public links or source repositories.
+Write percentages and URLs literally in `changelog`, for example `20%`
+or `release%20notes`. qgsmith marks its ZIPs with a comment so publication
+can undo QGIS percent escaping exactly once. For archives without this
+comment, including older builds, publication uses the stored text as-is.
 After a partial publication, qgsmith reports the SHA-256 and path to the
 verified ZIP under `.qgsmith/publication-recovery/`. Check the failed
 destination's state before retrying with that archive.

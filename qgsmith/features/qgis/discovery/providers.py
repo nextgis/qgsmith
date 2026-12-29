@@ -30,7 +30,7 @@ class PathProvider(QgisDiscoveryProvider):
 
     def __init__(
         self,
-        which: Callable[[str], str | None] = shutil.which,
+        which: Callable[[str], str | None] | None = None,
         executable: str = "qgis",
         environment_type: QgisEnvironmentType = QgisEnvironmentType.NATIVE,
     ):
@@ -39,10 +39,20 @@ class PathProvider(QgisDiscoveryProvider):
         self._environment_type = environment_type
 
     def discover(self) -> Iterable[QgisCandidate]:
-        located_path = self._which(self._executable)
-        if located_path:
+        if self._which is None:
+            locations = (
+                shutil.which(self._executable, path=directory or os.curdir)
+                for directory in os.get_exec_path()
+            )
+        else:
+            locations = (self._which(self._executable),)
+        for location in locations:
+            if not location:
+                continue
             yield QgisCandidate(
-                QgisCommand(Path(located_path)), "PATH", self._environment_type
+                QgisCommand(Path(location).absolute()),
+                "PATH",
+                self._environment_type,
             )
 
 
@@ -61,14 +71,14 @@ class FixedPathProvider(QgisDiscoveryProvider):
 
     def discover(self) -> Iterable[QgisCandidate]:
         for path in self._paths:
-            if path.is_file():
+            if _is_executable(path):
                 yield QgisCandidate(
                     QgisCommand(path), self._source, self._environment_type
                 )
 
 
 class GlobPathProvider(QgisDiscoveryProvider):
-    """Discover candidates from one non-recursive glob under a known root."""
+    """Discover candidates from one bounded glob under a known root."""
 
     def __init__(
         self,
@@ -86,26 +96,25 @@ class GlobPathProvider(QgisDiscoveryProvider):
         if not self._root.is_dir():
             return
         for path in sorted(self._root.glob(self._pattern)):
-            if path.is_file():
+            if _is_executable(path):
                 yield QgisCandidate(
                     QgisCommand(path), self._source, self._environment_type
                 )
 
 
 class FlatpakProvider(QgisDiscoveryProvider):
-    """Discover the official QGIS Flatpak application if installed."""
+    """Discover installed QGIS Flatpak refs with their launch scope."""
 
-    application_commands = (
-        ("org.qgis.qgis", (), QgisEnvironmentType.FLATPAK),
-        ("org.qgis.QGIS", (), QgisEnvironmentType.FLATPAK),
-        (
-            "com.nextgis.ngqgis",
+    _applications = {
+        "org.qgis.qgis": ((), QgisEnvironmentType.FLATPAK),
+        "org.qgis.QGIS": ((), QgisEnvironmentType.FLATPAK),
+        "com.nextgis.ngqgis": (
             ("--command=ngqgis",),
             QgisEnvironmentType.NEXTGIS_FLATPAK,
         ),
-        ("com.nextgis.ngqgis.ltr", (), QgisEnvironmentType.NEXTGIS_FLATPAK),
-        ("com.nextgis.ngqgis.edge", (), QgisEnvironmentType.NEXTGIS_FLATPAK),
-    )
+        "com.nextgis.ngqgis.ltr": ((), QgisEnvironmentType.NEXTGIS_FLATPAK),
+        "com.nextgis.ngqgis.edge": ((), QgisEnvironmentType.NEXTGIS_FLATPAK),
+    }
 
     def __init__(
         self,
@@ -121,7 +130,7 @@ class FlatpakProvider(QgisDiscoveryProvider):
             return
         try:
             result = self._run(
-                [flatpak_path, "list", "--app", "--columns=application"],
+                [flatpak_path, "list", "--app", "--columns=ref,installation"],
                 check=False,
                 capture_output=True,
                 text=True,
@@ -131,21 +140,42 @@ class FlatpakProvider(QgisDiscoveryProvider):
             return
         if result.returncode != 0:
             return
-        installed_ids = {line.strip() for line in result.stdout.splitlines()}
-        for (
-            application_id,
-            command_arguments,
-            environment_type,
-        ) in self.application_commands:
-            if application_id in installed_ids:
-                yield QgisCandidate(
-                    QgisCommand(
-                        Path(flatpak_path),
-                        ("run", *command_arguments, application_id),
-                    ),
-                    "Flatpak",
-                    environment_type,
-                )
+        seen: set[QgisCommand] = set()
+        for row in sorted(result.stdout.splitlines()):
+            candidate = self._candidate_from_row(Path(flatpak_path), row)
+            if candidate is None or candidate.command in seen:
+                continue
+            seen.add(candidate.command)
+            yield candidate
+
+    def _candidate_from_row(
+        self, executable: Path, row: str
+    ) -> QgisCandidate | None:
+        ref, _, installation = row.strip().partition("\t")
+        parts = ref.removeprefix("app/").split("/")
+        if not installation or len(parts) != 3:
+            return None
+        app_id, arch, branch = parts
+        if app_id not in self._applications or not arch or not branch:
+            return None
+        arguments, kind = self._applications[app_id]
+        scope = {
+            "user": "--user",
+            "system": "--system",
+            "default": "--system",
+        }.get(installation, f"--installation={installation}")
+        command = QgisCommand(
+            executable,
+            (
+                "run",
+                scope,
+                f"--arch={arch}",
+                f"--branch={branch}",
+                *arguments,
+                app_id,
+            ),
+        )
+        return QgisCandidate(command, "Flatpak", kind)
 
 
 class WindowsRegistryProvider(QgisDiscoveryProvider):
@@ -234,6 +264,7 @@ class WindowsRegistryProvider(QgisDiscoveryProvider):
             for path in (
                 executable_directory / "qgis.exe",
                 executable_directory / "qgis-bin.exe",
+                executable_directory / "qgis-ltr.exe",
                 executable_directory / "qgis-ltr-bin.exe",
                 executable_directory / "qgis_process.exe",
             )
@@ -258,21 +289,65 @@ class QgisDiscoveryProviderFactory:
         home: Path | None = None,
     ) -> tuple[QgisDiscoveryProvider, ...]:
         """Return all bounded QGIS discovery providers for Linux."""
-        return (
-            PathProvider(),
-            PathProvider(executable="qgis_process"),
+        home = home or Path.home()
+        bin_paths = (
+            Path("/usr/bin"),
+            Path("/usr/local/bin"),
+            home / ".local/bin",
+        )
+        roots = (Path("/opt"), home / "opt", home / ".local/opt")
+        native_names = ("qgis", "qgis-ltr", "qgis_process", "qgis_process-ltr")
+        nextgis_names = (
+            "ngqgis",
+            "ngqgis-bin",
+            "ngqgis-ltr",
+            "ngqgis-edge",
+            "ngqgis_process",
+            "ngqgis_process-ltr",
+            "ngqgis_process-edge",
+        )
+        providers: list[QgisDiscoveryProvider] = []
+        for names, kind in (
+            (native_names, QgisEnvironmentType.NATIVE),
+            (nextgis_names, QgisEnvironmentType.NEXTGIS),
+        ):
+            providers.extend(
+                QgisDiscoveryProviderFactory._linux_native_providers(
+                    names, kind, bin_paths, roots
+                )
+            )
+        for root in roots:
+            providers.extend(
+                GlobPathProvider(
+                    root, pattern, str(root), QgisEnvironmentType.NEXTGIS
+                )
+                for pattern in _nextgis_linux_patterns(
+                    native_names + nextgis_names
+                )
+            )
+        return (*providers, FlatpakProvider())
+
+    @staticmethod
+    def _linux_native_providers(
+        names: tuple[str, ...],
+        kind: QgisEnvironmentType,
+        bin_paths: tuple[Path, ...],
+        roots: tuple[Path, ...],
+    ) -> Iterable[QgisDiscoveryProvider]:
+        yield from (
+            PathProvider(executable=name, environment_type=kind)
+            for name in names
+        )
+        yield from (
             FixedPathProvider(
-                (
-                    Path("/usr/bin/qgis"),
-                    Path("/usr/bin/qgis_process"),
-                    Path("/usr/local/bin/qgis"),
-                    Path("/usr/local/bin/qgis_process"),
-                ),
-                "system path",
-            ),
-            GlobPathProvider(Path("/opt"), "*/bin/qgis", "/opt"),
-            GlobPathProvider(Path("/opt"), "*/bin/qgis_process", "/opt"),
-            FlatpakProvider(),
+                tuple(path / name for name in names), str(path), kind
+            )
+            for path in bin_paths
+        )
+        yield from (
+            GlobPathProvider(root, f"*/bin/{name}", str(root), kind)
+            for root in roots
+            for name in names
         )
 
     @staticmethod
@@ -288,21 +363,28 @@ class QgisDiscoveryProviderFactory:
         providers: list[QgisDiscoveryProvider] = [
             PathProvider(executable="qgis.exe"),
             PathProvider(executable="qgis-bin.exe"),
+            PathProvider(executable="qgis-ltr.exe"),
             PathProvider(executable="qgis-ltr-bin.exe"),
             PathProvider(executable="qgis_process.exe"),
-            PathProvider(
-                executable="ngqgis.exe",
-                environment_type=QgisEnvironmentType.NEXTGIS,
-            ),
-            PathProvider(
-                executable="ngqgis_process.exe",
-                environment_type=QgisEnvironmentType.NEXTGIS,
+            *(
+                PathProvider(
+                    executable=f"{name}.exe",
+                    environment_type=QgisEnvironmentType.NEXTGIS,
+                )
+                for name in (
+                    "ngqgis",
+                    "ngqgis-bin",
+                    "ngqgis-ltr",
+                    "ngqgis-edge",
+                    "ngqgis_process",
+                )
             ),
             WindowsRegistryProvider(),
             FixedPathProvider(
                 (
                     Path(r"C:\OSGeo4W\bin\qgis.exe"),
                     Path(r"C:\OSGeo4W\bin\qgis-bin.exe"),
+                    Path(r"C:\OSGeo4W\bin\qgis-ltr.exe"),
                     Path(r"C:\OSGeo4W\bin\qgis-ltr-bin.exe"),
                     Path(r"C:\OSGeo4W\bin\qgis_process.exe"),
                 ),
@@ -313,6 +395,7 @@ class QgisDiscoveryProviderFactory:
                 (
                     Path(r"C:\QGIS\bin\qgis.exe"),
                     Path(r"C:\QGIS\bin\qgis-bin.exe"),
+                    Path(r"C:\QGIS\bin\qgis-ltr.exe"),
                     Path(r"C:\QGIS\bin\qgis-ltr-bin.exe"),
                     Path(r"C:\QGIS\bin\qgis_process.exe"),
                 ),
@@ -336,56 +419,102 @@ class QgisDiscoveryProviderFactory:
     def _program_files_providers(
         root: Path,
     ) -> tuple[QgisDiscoveryProvider, ...]:
-        nextgis_root = root / "NextGIS QGIS"
         return (
             GlobPathProvider(root, "QGIS */bin/qgis.exe", "Program Files"),
             GlobPathProvider(root, "QGIS */bin/qgis-bin.exe", "Program Files"),
+            GlobPathProvider(root, "QGIS */bin/qgis-ltr.exe", "Program Files"),
             GlobPathProvider(
                 root, "QGIS */bin/qgis-ltr-bin.exe", "Program Files"
             ),
             GlobPathProvider(
                 root, "QGIS */bin/qgis_process.exe", "Program Files"
             ),
-            FixedPathProvider(
-                QgisDiscoveryProviderFactory._nextgis_executables(
-                    nextgis_root
-                ),
-                "Program Files/NextGIS QGIS",
-                QgisEnvironmentType.NEXTGIS,
+            *(
+                GlobPathProvider(
+                    root,
+                    f"NextGIS*/{path.as_posix()}",
+                    "Program Files/NextGIS",
+                    QgisEnvironmentType.NEXTGIS,
+                )
+                for path in QgisDiscoveryProviderFactory._nextgis_executables(
+                    Path()
+                )
             ),
         )
 
     @staticmethod
     def _nextgis_executables(root: Path) -> tuple[Path, ...]:
-        return (
-            root / "ngqgis.exe",
-            root / "qgis.exe",
-            root / "qgis-bin.exe",
-            root / "qgis-ltr-bin.exe",
-            root / "qgis_process.exe",
-            root / "ngqgis_process.exe",
-            root / "bin" / "ngqgis.exe",
-            root / "bin" / "qgis.exe",
-            root / "bin" / "qgis-bin.exe",
-            root / "bin" / "qgis-ltr-bin.exe",
-            root / "bin" / "qgis_process.exe",
-            root / "bin" / "ngqgis_process.exe",
+        return tuple(
+            directory / f"{name}.exe"
+            for directory in (root, root / "bin")
+            for name in (
+                "ngqgis",
+                "ngqgis-bin",
+                "ngqgis-ltr",
+                "ngqgis-edge",
+                "qgis",
+                "qgis-bin",
+                "qgis-ltr",
+                "qgis-ltr-bin",
+                "qgis_process",
+                "ngqgis_process",
+            )
         )
 
     @staticmethod
     def for_macos() -> tuple[QgisDiscoveryProvider, ...]:
         """Return all bounded QGIS discovery providers for macOS."""
+        roots = (Path("/Applications"), Path.home() / "Applications")
+        native = (
+            PathProvider(executable=name)
+            for name in ("qgis", "qgis-ltr", "qgis_process")
+        )
+        nextgis = (
+            PathProvider(
+                executable=name, environment_type=QgisEnvironmentType.NEXTGIS
+            )
+            for name in (
+                "ngqgis",
+                "ngqgis-ltr",
+                "ngqgis-edge",
+                "ngqgis_process",
+            )
+        )
         return (
-            PathProvider(executable="qgis"),
-            PathProvider(executable="qgis_process"),
-            GlobPathProvider(
-                Path("/Applications"),
-                "QGIS*.app/Contents/MacOS/QGIS",
-                "/Applications",
+            *native,
+            *nextgis,
+            *(
+                GlobPathProvider(
+                    root, f"QGIS*.app/Contents/MacOS/{name}", str(root)
+                )
+                for root in roots
+                for name in ("QGIS", "qgis_process")
             ),
-            GlobPathProvider(
-                Path("/Applications"),
-                "QGIS*.app/Contents/MacOS/qgis_process",
-                "/Applications",
+            *(
+                GlobPathProvider(
+                    root,
+                    f"NextGIS*.app/Contents/MacOS/{name}",
+                    str(root),
+                    QgisEnvironmentType.NEXTGIS,
+                )
+                for root in roots
+                for name in (
+                    "QGIS",
+                    "ngqgis",
+                    "qgis_process",
+                    "ngqgis_process",
+                )
             ),
         )
+
+
+def _nextgis_linux_patterns(names: tuple[str, ...]) -> Iterable[str]:
+    for folder in ("[Nn]ext[Gg][Ii][Ss]*", "ngqgis*"):
+        for name in names:
+            yield f"{folder}/{name}"
+            yield f"{folder}/bin/{name}"
+            yield f"{folder}/*/bin/{name}"
+
+
+def _is_executable(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)

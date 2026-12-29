@@ -131,11 +131,17 @@ class QgisProbe:
                 "Select a QGIS Flatpak installation by version or distribution"
             )
         app_id = candidate.command.arguments[-1]
+        launch_options = candidate.command.arguments[1:-1]
         command = QgisCommand(
             candidate.command.executable,
             (
                 "run",
                 "--command=python3",
+                *(
+                    option
+                    for option in launch_options
+                    if not option.startswith("--command=")
+                ),
                 *flatpak_runtime_options(app_id),
                 app_id,
             ),

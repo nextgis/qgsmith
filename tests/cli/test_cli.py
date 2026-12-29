@@ -25,6 +25,22 @@ from qgsmith.features.qgis.service import DiscoveryReport
 runner = CliRunner()
 
 
+def _bash_completion(*words: str) -> list[str]:
+    result = runner.invoke(
+        app,
+        [],
+        env={
+            "_QGSMITH_COMPLETE": "complete_bash",
+            "COMP_WORDS": " ".join(("qgsmith", *words)),
+            "COMP_CWORD": str(len(words)),
+            "_TYPER_COMPLETE_TEST_DISABLE_SHELL_DETECTION": None,
+        },
+    )
+    assert result.exit_code == 0, (words, result.output, result.exception)
+    assert not result.stderr, (words, result.stderr)
+    return result.stdout.strip().splitlines()
+
+
 @pytest.mark.parametrize("alias", ["direct", "symlink", "hardlink"])
 def test_log_file_cannot_modify_archive_input(tmp_path, monkeypatch, alias):
     monkeypatch.chdir(tmp_path)
@@ -266,7 +282,7 @@ def test_qgis_table_keeps_unicode_paths_and_unknown_versions(
     assert all(cell_len(line) <= width for line in result.stdout.splitlines())
     assert result.stdout.count("Unknown") == 2
     assert "".join(str(path).split()) in "".join(result.stdout.split())
-    assert ("Executable:" in result.stdout) == (width < 120)
+    assert ("Selector:" in result.stdout) == (width < 120)
     assert "\x1b" not in result.output
 
 
@@ -896,8 +912,11 @@ def test_uninstall_cli_decline_retains_files_and_no_input_does_not_read(
         ),
     ],
 )
-def test_help_on_all_registered_levels(group, commands, tmp_path, monkeypatch):
+def test_help_and_completion_for_every_command(
+    group, commands, tmp_path, monkeypatch
+):
     monkeypatch.chdir(tmp_path)
+    assert set(_bash_completion(group, "")) == set(commands.split())
     for args in (
         [],
         ["-h"],
@@ -911,6 +930,79 @@ def test_help_on_all_registered_levels(group, commands, tmp_path, monkeypatch):
         assert "╭" not in result.stdout
         if len(args) == 3:
             assert "Examples:" in result.stdout
+    assert not list(tmp_path.iterdir())
+
+
+def test_root_completion_keeps_grouped_help():
+    help_result = runner.invoke(app, ["-h"])
+    assert help_result.exit_code == 0, help_result.output
+    for heading in ("Development:", "QGIS:", "Components:", "Options:"):
+        assert heading in help_result.stdout
+    for option in ("--show-completion", "--install-completion"):
+        assert option in help_result.stdout
+
+    assert set(_bash_completion("")) == {
+        "project",
+        "plugin",
+        "package",
+        "tools",
+        "qgis",
+        "profile",
+        "forms",
+        "resources",
+        "i18n",
+    }
+    assert set(_bash_completion("--")) == {
+        "--project",
+        "--version",
+        "--help",
+        "--show-completion",
+        "--install-completion",
+    }
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh", "fish"])
+def test_show_completion_generates_a_script_for_qgsmith(shell, monkeypatch):
+    monkeypatch.setenv("_TYPER_COMPLETE_TEST_DISABLE_SHELL_DETECTION", "1")
+    result = runner.invoke(app, ["--show-completion", shell])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert not result.stderr
+    assert f"_QGSMITH_COMPLETE=complete_{shell}" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "words,expected",
+    [
+        (
+            ("--project", "'missing project'", "project", "c"),
+            {"create", "check", "clean"},
+        ),
+        (("plugin", "install", "-"), {"-e", "-o", "-h", "--no-now"}),
+        (("qgis", "run", "--no-s"), {"--no-splash"}),
+        (("qgis", "python", "--color", "a"), {"always", "auto"}),
+        (("project", "create", "demo", "--no-set"), {"--no-setup"}),
+    ],
+)
+def test_completion_resolves_options_and_values(words, expected):
+    assert expected <= set(_bash_completion(*words))
+
+
+@pytest.mark.parametrize("words", [("--col",), ("--color", "a")])
+def test_completion_leaves_passthrough_options_to_the_child(words):
+    assert _bash_completion("qgis", "python", "--", *words) == []
+
+
+@pytest.mark.parametrize(
+    "option",
+    ["--version", "-V", "--help", "--show-completion", "--install-completion"],
+)
+def test_completion_does_not_run_root_option_callbacks(
+    tmp_path, monkeypatch, option
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    assert _bash_completion(option, "qg") == ["qgis"]
     assert not list(tmp_path.iterdir())
 
 
@@ -1055,6 +1147,8 @@ def test_list_discovers_each_time_without_running_qgis(tmp_path, monkeypatch):
             "data": [
                 {
                     "executable": str(path),
+                    "command": [str(path)],
+                    "selector": str(path),
                     "type": "native",
                     "source": "test",
                     "version": None,

@@ -27,7 +27,7 @@ _Selector = Annotated[
     str | None,
     typer.Argument(
         metavar="SELECTOR",
-        help="Launcher path, unique version or Flatpak application ID.",
+        help="Launcher path, unique version or selector from qgis list.",
     ),
 ]
 _Qgis = Annotated[
@@ -35,7 +35,7 @@ _Qgis = Annotated[
     typer.Option(
         "--qgis",
         metavar="SELECTOR",
-        help="Use a launcher path, unique version or Flatpak ID once.",
+        help="Use a launcher path, unique version or Flatpak selector once.",
     ),
 ]
 _NoInput = Annotated[
@@ -63,6 +63,8 @@ def list_qgis(
     data = [
         {
             "executable": str(item.command.executable),
+            "command": item.command.invocation(),
+            "selector": item.command.installation_selector,
             "type": item.environment_type.value,
             "source": item.source,
             "version": None,
@@ -74,17 +76,17 @@ def list_qgis(
     )
     rows = [
         (
-            " ".join(candidate.command.invocation()),
+            item["selector"],
             item["type"],
             item["source"],
             "Unknown",
         )
-        for candidate, item in zip(installations, data, strict=True)
+        for item in data
     ]
     output.table(
         data,
         (
-            Column("Executable"),
+            Column("Selector"),
             Column("Type"),
             Column("Source"),
             Column("Version"),
@@ -132,6 +134,7 @@ def info_qgis(
     rows = (
         ("QGIS version", selected.version),
         ("Executable", " ".join(selected.command.invocation())),
+        ("Selector", data["selector"]),
         ("Distribution", data["distribution"]),
         ("Type", selected.environment_type.value),
         ("Source", selected.source),
@@ -315,6 +318,7 @@ def shell_qgis(
 def _installation(environment: QgisEnvironment) -> dict:
     return {
         "command": environment.command.invocation(),
+        "selector": environment.command.installation_selector,
         "distribution": environment_distribution(environment),
         "type": environment.environment_type.value,
         "source": environment.source,

@@ -12,12 +12,14 @@ from qgsmith.cli.app import app
 from qgsmith.features.profile.probe import QgisProfileProbe, QgisProfiles
 from qgsmith.features.profile.resolver import ProfileCatalog
 from qgsmith.features.project.configuration import ConfigurationCache
+from qgsmith.features.qgis.discovery.providers import FlatpakProvider
 from qgsmith.features.qgis.launch import QgisLauncher
 from qgsmith.features.qgis.models import (
     QgisCommand,
     QgisEnvironment,
     QgisEnvironmentType,
 )
+from qgsmith.features.qgis.probe import QgisProbe
 from qgsmith.features.qgis.service import (
     DiscoveryReport,
     QgisDiscoveryService,
@@ -50,8 +52,7 @@ def runtimes(tmp_path, monkeypatch):
             )
         )
 
-    def report(*, distinct_launchers=False):
-        assert distinct_launchers
+    def report():
         return DiscoveryReport((), tuple(environments))
 
     def probe(command):
@@ -120,6 +121,87 @@ def test_use_requires_project_before_probing(tmp_path, monkeypatch):
     )
     assert result.exit_code == 2
     assert "--project" in result.stderr
+
+
+def test_flatpak_selectors_round_trip_from_list_to_info_and_use(
+    project, tmp_path, monkeypatch
+):
+    flatpak = tmp_path / "flatpak"
+    flatpak.touch(mode=0o755)
+    app_id = "com.nextgis.ngqgis.ltr"
+    ref = f"{app_id}/x86_64/stable"
+    installations = ["user", "system"]
+    provider = FlatpakProvider(
+        which=lambda _: str(flatpak),
+        run=lambda args, **_: CompletedProcess(
+            args,
+            0,
+            "".join(f"{ref}\t{scope}\n" for scope in installations),
+            "",
+        ),
+    )
+    probes = []
+
+    def probe(args, **_):
+        probes.append(args)
+        assert "--command=python3" in args and app_id in args
+        return CompletedProcess(
+            args,
+            0,
+            json.dumps(
+                dict(
+                    prefix="/app",
+                    standard_plugins_path="/app/plugins",
+                    version="3.40",
+                    python_version="3.13",
+                    python_major=3,
+                    python_minor=13,
+                    qt_version="6.8",
+                )
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(
+        QgisDiscoveryService,
+        "for_current_platform",
+        lambda: QgisDiscoveryService((provider,), QgisProbe(run=probe)),
+    )
+    command = ["--project", str(project), "qgis"]
+    listing = runner.invoke(app, [*command, "list", "--json"])
+    assert listing.exit_code == 0, listing.output
+    data = json.loads(listing.stdout)["data"]
+    assert {item["selector"] for item in data} == {
+        f"user:{ref}",
+        f"system:{ref}",
+    }
+    assert all(item["executable"] == str(flatpak) for item in data)
+    text = runner.invoke(app, [*command, "list", "--color", "never"])
+    assert all(item["selector"] in text.stdout for item in data)
+    assert not probes and not ConfigurationCache(project).path.exists()
+
+    ambiguous = runner.invoke(app, [*command, "info", app_id, "--no-input"])
+    assert ambiguous.exit_code == 2, ambiguous.output
+    assert "Ambiguous QGIS" in ambiguous.stderr
+    selected = f"system:{ref}"
+    probes.clear()
+    used = runner.invoke(app, [*command, "use", selected, "--json"])
+    assert used.exit_code == 0, used.output
+    assert json.loads(used.stdout)["data"]["selector"] == selected
+    assert len(probes) == 1 and "--system" in probes[0]
+    saved = ConfigurationCache(project).read().preferred_command
+    assert saved is not None and saved.flatpak_selector == selected
+    probes.clear()
+    info = runner.invoke(app, [*command, "info", "--json"])
+    assert info.exit_code == 0, info.output
+    assert json.loads(info.stdout)["data"]["selector"] == selected
+    assert len(probes) == 1 and "--system" in probes[0]
+    installations.remove("system")
+    probes.clear()
+    missing = runner.invoke(app, [*command, "info", "--no-input"])
+    assert missing.exit_code == 1, missing.output
+    assert f"QGIS Flatpak installation not found: {selected}" in missing.stderr
+    assert not probes
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX execute permission")

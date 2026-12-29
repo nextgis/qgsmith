@@ -18,6 +18,8 @@ from qgsmith.features.project.paths import filename
 from qgsmith.features.resources.compiler import is_declared_qrc_input
 from qgsmith.infrastructure.filesystem.locking import file_lock
 
+PERCENT_ESCAPED_METADATA = b"qgsmith:metadata-percent-escaped"
+
 
 class PackError(RuntimeError):
     """Raised when the plugin cannot be packaged."""
@@ -175,6 +177,9 @@ class PluginPackager:
             temporary = Path(stream.name)
         try:
             with zipfile.ZipFile(temporary, "w") as output:
+                # The renderer escapes metadata for QGIS. Record that in the
+                # ZIP so readers can distinguish it from literal external text.
+                output.comment = PERCENT_ESCAPED_METADATA
                 for path in paths:
                     entry = zipfile.ZipInfo(path.as_posix())
                     entry.compress_type = zipfile.ZIP_DEFLATED

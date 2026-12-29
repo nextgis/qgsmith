@@ -1,10 +1,70 @@
+from configparser import ConfigParser
+from importlib import import_module
 from zipfile import ZipFile
 
 import pytest
 from test_pack import _project
 
 from qgsmith.features.package.packager import PluginPackager
+from qgsmith.features.package.publishing.service import snapshot
 from qgsmith.features.package.validation.check import check
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    validation = import_module("qgsmith.features.package.validation.check")
+    monkeypatch.setattr(validation, "_bandit", lambda root: None)
+    monkeypatch.setattr(validation, "scan_secrets", lambda root: None)
+    monkeypatch.setattr(validation, "style_report", lambda root: "")
+    return _project(tmp_path)
+
+
+@pytest.mark.parametrize("use_existing_zip", [False, True])
+def test_release_notes_from_qgsmith_zip(project, use_existing_zip):
+    notes = "20% faster, literal %%\nSee https://example.org/release%20notes"
+    project.qgsmith_settings["changelog"] = notes
+    path = None
+    if use_existing_zip:
+        path = PluginPackager(project).pack()
+        project.qgsmith_settings["changelog"] = "Unreleased changes"
+
+    with snapshot(project, path) as artifact:
+        with ZipFile(artifact.path) as archive:
+            metadata = ConfigParser()
+            metadata.read_string(
+                archive.read(f"{project.name}/metadata.txt").decode("utf-8")
+            )
+        assert metadata["general"]["changelog"] == notes
+        assert artifact.notes == notes
+
+
+@pytest.mark.parametrize(
+    "notes",
+    [
+        "20% faster, literal %%\nSee https://example.org/release%20notes",
+        "Literal %% only",
+    ],
+)
+def test_release_notes_from_external_zip(project, notes):
+    path = project.root / "external.zip"
+    changelog = notes.replace("\n", "\n    ")
+    with ZipFile(path, "w") as archive:
+        archive.comment = b"External plugin ZIP"
+        archive.writestr(f"{project.name}/__init__.py", "")
+        archive.writestr(
+            f"{project.name}/metadata.txt",
+            "[general]\n"
+            "name=External plugin\n"
+            "version=0.1.0\n"
+            "author=Alice\n"
+            "email=alice@example.com\n"
+            "description=A test plugin\n"
+            "about=Details\n"
+            "qgisMinimumVersion=3.40\n"
+            f"changelog={changelog}\n",
+        )
+
+    assert check(project, path).notes == notes
 
 
 @pytest.mark.parametrize(

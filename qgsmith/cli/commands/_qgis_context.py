@@ -19,6 +19,7 @@ from qgsmith.features.qgis.probe import QgisProbeError
 from qgsmith.features.qgis.selection import (
     QgisEnvironmentSelector,
     QgisSelectorInputError,
+    is_flatpak_selector,
     same_command,
 )
 from qgsmith.features.qgis.service import QgisDiscoveryService
@@ -78,7 +79,9 @@ class LaunchContext:
             with self.output.progress("Checking QGIS runtimes"):
                 if command is not None:
                     return service.probe_command(command)
-                report = service.discover_with_report(distinct_launchers=True)
+                if selector is not None and is_flatpak_selector(selector):
+                    return service.probe_flatpak(selector)
+                report = service.discover_with_report()
             for failure in report.failures:
                 self.output.detail(f"Probe failed: {failure}")
             return QgisEnvironmentSelector(report.environments).select(
@@ -93,7 +96,7 @@ class LaunchContext:
         except QgisSelectorInputError as error:
             raise typer.BadParameter(str(error), param_hint=param) from None
         except QgisProbeError as error:
-            if command is saved:
+            if command is not None and command is saved:
                 raise QgisProbeError(
                     f"{error}. Select another installation with {param} "
                     "or run `qgsmith qgis use`"

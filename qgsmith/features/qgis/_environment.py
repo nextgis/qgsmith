@@ -11,6 +11,7 @@ def flatpak_runtime_options(app_id: str) -> tuple[str, ...]:
         "--env=QGIS_PREFIX_PATH=/app",
         "--env=PYTHONPATH=/app/share/ngqgis/python:"
         "/app/lib/python/site-packages",
+        "--env=QT_PLUGIN_PATH=/usr/lib/plugins",
         "--env=GDAL_DATA=/app/share/gdal",
         "--env=PROJ_DATA=/app/share/proj",
     )

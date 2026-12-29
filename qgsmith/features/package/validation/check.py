@@ -15,12 +15,14 @@ from qgsmith.features.build.builder import PluginBuilder
 from qgsmith.features.build.versions import plugin_version
 from qgsmith.features.project.context import ProjectContext
 
-from ..packager import PluginPackager
+from ..packager import PERCENT_ESCAPED_METADATA, PluginPackager
 from .scanning import ArchiveScanError, scan_secrets, style_report
 
 
 @dataclass(frozen=True)
 class Artifact:
+    """Describe a checked ZIP, including its release notes for publication."""
+
     path: Path
     package: str
     version: str
@@ -105,6 +107,7 @@ def validate_identity(project: ProjectContext) -> str:
 
 
 def check(project: ProjectContext, archive: Path | None = None) -> Artifact:
+    """Validate the ZIP and decode notes from marked, escaped metadata."""
     version = validate_identity(project)
     path = (archive or PluginPackager(project).pack()).resolve()
     if path.suffix != ".zip":
@@ -116,6 +119,7 @@ def check(project: ProjectContext, archive: Path | None = None) -> Artifact:
         metadata = ConfigParser(interpolation=None)
         try:
             with ZipFile(path) as source:
+                escaped_metadata = source.comment == PERCENT_ESCAPED_METADATA
                 _unpack(source, root, project.name)
             if not (plugin / "__init__.py").is_file():
                 raise ValueError("Missing plugin __init__.py")
@@ -136,6 +140,9 @@ def check(project: ProjectContext, archive: Path | None = None) -> Artifact:
         fields = metadata["general"]
         if fields["version"] != version:
             raise ValueError("Plugin version differs from pyproject.toml")
+        notes = fields.get("changelog", "")
+        if escaped_metadata:
+            notes = notes.replace("%%", "%")
         PluginBuilder(project).verify_translations(root)
         _bandit(root)
         scan_secrets(root)
@@ -145,7 +152,7 @@ def check(project: ProjectContext, archive: Path | None = None) -> Artifact:
         project.name,
         version,
         digest,
-        fields.get("changelog", ""),
+        notes,
         fields.getboolean("experimental", False),
         (f"Flake8: {style}",) if style else (),
     )

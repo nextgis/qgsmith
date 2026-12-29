@@ -33,14 +33,14 @@ class DiscoveryReport:
         lines = [f"Candidates discovered: {len(self.candidates)}"]
         for candidate in self.candidates:
             lines.append(
-                f"  - {candidate.command.executable} "
+                f"  - {' '.join(candidate.command.invocation())} "
                 f"({candidate.source}, {candidate.environment_type.value})"
             )
         lines.append(f"Validated environments: {len(self.environments)}")
         for environment in self.environments:
             lines.append(
                 f"  - QGIS {environment.version} at "
-                f"{environment.command.executable}"
+                f"{' '.join(environment.command.invocation())}"
             )
         if self.failures:
             lines.append("Failures:")
@@ -74,29 +74,25 @@ class QgisDiscoveryService:
             QgisDiscoveryProviderFactory().for_current_platform(), QgisProbe()
         )
 
-    def discover_with_report(
-        self, *, distinct_launchers: bool = False
-    ) -> DiscoveryReport:
-        """Probe installations; optionally keep every distinct launcher."""
+    def discover_with_report(self) -> DiscoveryReport:
+        """Probe each discovered installation and report failures."""
         candidates = self._candidates()
         process_commands = tuple(
             candidate.command
             for candidate in candidates
-            if self._is_process_candidate(candidate)
+            if candidate.is_process
         )
         environments: list[QgisEnvironment] = []
         failures: list[str] = []
-        seen_environments: set[tuple[str, str, str]] = set()
-        for candidate in candidates:
-            if self._is_process_candidate(candidate):
+        for candidate in self._desktop_candidates(candidates):
+            try:
+                environment = self._probe.probe(candidate)
+            except QgisProbeError as error:
+                launcher = " ".join(candidate.command.invocation())
+                failures.append(f"{launcher}: {error}")
                 continue
-            self._append_environment(
-                environments,
-                seen_environments,
-                candidate,
-                process_commands,
-                failures,
-                distinct_launchers=distinct_launchers,
+            environments.append(
+                self._with_process(environment, process_commands)
             )
         return DiscoveryReport(
             candidates=tuple(candidates),
@@ -109,11 +105,14 @@ class QgisDiscoveryService:
 
     def installations(self) -> tuple[QgisCandidate, ...]:
         """List installation launchers without probing or persisting them."""
-        return tuple(
-            candidate
-            for candidate in self._candidates()
-            if not candidate.is_process
-        )
+        return tuple(self._desktop_candidates(self._candidates()))
+
+    def probe_flatpak(self, selector: str) -> QgisEnvironment:
+        """Probe exactly the installed Flatpak ref named by the selector."""
+        for candidate in self._candidates():
+            if candidate.command.flatpak_selector == selector:
+                return self._probe.probe(candidate)
+        raise QgisSelectorInputError(f"No QGIS runtime matches '{selector}'")
 
     def probe_command(self, command: QgisCommand) -> QgisEnvironment:
         """Probe a discovered or explicitly supplied installation launcher."""
@@ -136,10 +135,12 @@ class QgisDiscoveryService:
             if len(matching_launchers) > 1:
                 raise QgisSelectorInputError(
                     f"Multiple QGIS installations use {command.executable}; "
-                    "select a unique version or distribution"
+                    "select a unique Flatpak selector, version or distribution"
                 )
             if matching_launchers:
                 match = matching_launchers[0]
+        if match is None and command.arguments[:1] == ("run",):
+            match = self._find_unscoped_flatpak(command, candidates)
         if match is None:
             if not command.executable.is_file():
                 raise QgisProbeError(
@@ -152,78 +153,124 @@ class QgisDiscoveryService:
                 else QgisEnvironmentType.NATIVE
             )
             match = QgisCandidate(command, "Explicit path", kind)
-        environment = self._probe.probe(match)
-        return replace(
-            environment,
-            process_command=self._matching_process_command(
-                environment.command,
-                tuple(item.command for item in candidates if item.is_process),
-            ),
+        return self._with_process(
+            self._probe.probe(match),
+            tuple(item.command for item in candidates if item.is_process),
         )
 
     def _candidates(self) -> list[QgisCandidate]:
         candidates: list[QgisCandidate] = []
-        seen_commands: set[tuple[str, tuple[str, ...]]] = set()
+        seen_commands: dict[tuple[str, tuple[str, ...]], int] = {}
         for provider in self._providers:
             for candidate in provider.discover():
                 self._append_candidate(candidates, seen_commands, candidate)
         return candidates
 
     @staticmethod
+    def _desktop_candidates(
+        candidates: list[QgisCandidate],
+    ) -> Iterable[QgisCandidate]:
+        commands = {candidate.command for candidate in candidates}
+        for candidate in candidates:
+            if candidate.is_process:
+                continue
+            if (
+                QgisDiscoveryService._public_launcher(candidate.command)
+                in commands
+            ):
+                continue
+            yield candidate
+
+    @staticmethod
+    def _public_launcher(command: QgisCommand) -> QgisCommand | None:
+        # A Windows installation can ship a launcher and its companion binary.
+        path = command.executable
+        if path.name.lower() not in {
+            "qgis-bin.exe",
+            "qgis-ltr-bin.exe",
+            "ngqgis-bin.exe",
+        }:
+            return None
+        launcher = path.with_name(path.stem[:-4] + path.suffix)
+        return QgisCommand(launcher, command.arguments)
+
+    @staticmethod
     def _append_candidate(
         candidates: list[QgisCandidate],
-        seen_commands: set[tuple[str, tuple[str, ...]]],
+        seen_commands: dict[tuple[str, tuple[str, ...]], int],
         candidate: QgisCandidate,
     ) -> None:
         key = (
             str(candidate.command.executable.resolve()),
             candidate.command.arguments,
         )
-        if key not in seen_commands:
-            seen_commands.add(key)
+        index = seen_commands.get(key)
+        if index is None:
+            seen_commands[key] = len(candidates)
             candidates.append(candidate)
-
-    def _append_environment(
-        self,
-        environments: list[QgisEnvironment],
-        seen_environments: set[tuple[str, str, str]],
-        candidate: QgisCandidate,
-        process_commands: tuple[QgisCommand, ...],
-        failures: list[str],
-        *,
-        distinct_launchers: bool,
-    ) -> None:
-        try:
-            environment = self._probe.probe(candidate)
-        except QgisProbeError as error:
-            failures.append(f"{candidate.command.executable}: {error}")
-            return
-        environment = replace(
-            environment,
-            process_command=self._matching_process_command(
-                candidate.command, process_commands
-            ),
-        )
-        key = (
-            str(environment.prefix.resolve()),
-            environment.version,
-            environment.environment_type.value,
-        )
-        if distinct_launchers or key not in seen_environments:
-            seen_environments.add(key)
-            environments.append(environment)
+        elif (
+            candidates[index].environment_type is QgisEnvironmentType.NATIVE
+            and candidate.environment_type is not QgisEnvironmentType.NATIVE
+        ):
+            candidates[index] = candidate
 
     @staticmethod
-    def _is_process_candidate(candidate: QgisCandidate) -> bool:
-        return candidate.is_process
+    def _find_unscoped_flatpak(
+        command: QgisCommand, candidates: list[QgisCandidate]
+    ) -> QgisCandidate:
+        # Older saved commands contain the app ID but no installation scope.
+        # Never redirect a pinned command if its installation disappeared.
+        matches = [
+            item
+            for item in candidates
+            if command.flatpak_selector is None
+            and item.command.flatpak_selector is not None
+            and item.command.executable.resolve()
+            == command.executable.resolve()
+            and item.command.arguments[-1] == command.arguments[-1]
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            raise QgisSelectorInputError(
+                "Multiple QGIS Flatpak installations match "
+                f"{command.arguments[-1]}; "
+                "select a scoped Flatpak selector from `qgsmith qgis list`"
+            )
+        raise QgisProbeError(
+            f"QGIS Flatpak installation not found: "
+            f"{command.flatpak_selector or command.arguments[-1]}"
+        )
 
     @staticmethod
-    def _matching_process_command(
-        qgis_command: QgisCommand,
+    def _with_process(
+        environment: QgisEnvironment,
         process_commands: tuple[QgisCommand, ...],
-    ) -> QgisCommand | None:
+    ) -> QgisEnvironment:
+        qgis_command = environment.command
+        if qgis_command.arguments[:1] == ("run",):
+            return environment
         qgis_directory = qgis_command.executable.resolve().parent
-        for process_command in process_commands:
-            if process_command.executable.resolve().parent == qgis_directory:
-                return process_command
-        return None
+        qgis_name = qgis_command.executable.stem.lower().removesuffix("-bin")
+        _, _, channel = qgis_name.partition("-")
+        process_names = ("ngqgis_process", "qgis_process")
+        if not qgis_name.startswith("ngqgis"):
+            process_names = process_names[::-1]
+        if channel:
+            process_names = tuple(
+                f"{name}-{channel}" for name in process_names
+            )
+        commands_by_name = {
+            command.executable.stem.lower(): command
+            for command in process_commands
+            if command.executable.resolve().parent == qgis_directory
+        }
+        process = next(
+            (
+                commands_by_name[name]
+                for name in process_names
+                if name in commands_by_name
+            ),
+            None,
+        )
+        return replace(environment, process_command=process)

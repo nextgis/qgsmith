@@ -57,7 +57,8 @@ def test_existing_qgis_release(artifact, monkeypatch, status, match):
 
 @pytest.fixture
 def artifact():
-    return Artifact(Path("plugin.zip"), "plugin", "1.0", "abc", "notes", False)
+    notes = "20% faster, literal %%\nSee https://example.org/release%20notes"
+    return Artifact(Path("plugin.zip"), "plugin", "1.0", "abc", notes, False)
 
 
 def test_plan(tmp_path, artifact):
@@ -125,6 +126,7 @@ def test_forge(monkeypatch, provider, cli, artifact):
     upload()
     assert calls[2][:4] == [cli, "release", "create", "v1"]
     assert ("--verify-tag" if cli == "gh" else "--no-update") in calls[2]
+    assert calls[2][calls[2].index("--notes") + 1] == artifact.notes
     monkeypatch.setattr(forge, "_run", lambda command, **kw: run(command))
     assert forge.prepare_forge(target, artifact, replace=True) is None
     conflict = replace(artifact, digest="different")
@@ -237,6 +239,7 @@ def test_repka(monkeypatch, artifact):
     create.assert_not_called()
     upload()
     assert create.call_args.args[2].tags == ["1.0"]
+    assert create.call_args.args[2].description == artifact.notes
     assert create.call_args.args[1] == [artifact.path]
     old = SimpleNamespace(
         id=12, name="1.0", tags=["1.0"], assets=create.return_value.assets

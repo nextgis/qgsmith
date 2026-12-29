@@ -300,8 +300,17 @@ class PassthroughCommand(HelpCommand):
         split = args.index("--") if "--" in args else len(args)
         passthrough = args[split + 1 :]
         super().parse_args(ctx, args[:split])
+        if ctx.resilient_parsing and split < len(args):
+            ctx.meta["complete_passthrough"] = True
         ctx.args = passthrough
         return passthrough
+
+    def get_params(self, ctx):
+        # Typer uses this list to complete both option names and values.
+        # After -- only the child process owns the remaining arguments.
+        if ctx.resilient_parsing and ctx.meta.get("complete_passthrough"):
+            return []
+        return super().get_params(ctx)
 
 
 def _argument_label(param: TyperArgument) -> str:

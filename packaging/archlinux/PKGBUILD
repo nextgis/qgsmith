@@ -1,0 +1,56 @@
+pkgname=qgsmith-git
+pkgver=0.1.0.r27.gddebbd5
+pkgrel=1
+pkgdesc='Command-line tools for developing QGIS plugins'
+arch=('any')
+url='https://github.com/nextgis/qgsmith'
+license=('GPL-2.0-or-later')
+depends=('python' 'python-packaging>=26.3' 'python-yaml>=6.0'
+         'python-typer>=0.12' 'python-tomlkit>=0.13')
+makedepends=('git' 'python-build' 'python-hatchling' 'python-installer')
+optdepends=('qgis: run QGIS and preview Designer forms'
+            'flatpak: discover and launch Flatpak installations'
+            'bash-completion: load Bash completions automatically'
+            'python-pyqt6: compile Qt 6 forms'
+            'qt6-base: compile Qt 6 resources'
+            'qt6-tools: compile Qt 6 translations'
+            'bandit: scan plugin packages'
+            'python-detect-secrets: check packages for secrets'
+            'python-flake8: lint packaged Python files')
+provides=("qgsmith=${pkgver%%.r*}")
+conflicts=('qgsmith')
+source=("git+$url.git#branch=master")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd qgsmith
+    local version
+    version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+    printf '%s.r%s.g%s' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+    cd qgsmith
+    python -m build --wheel --no-isolation
+}
+
+check() {
+    cd qgsmith
+    python -c 'from qgsmith.cli.app import main; main()' project create --help >/dev/null
+}
+
+package() {
+    cd qgsmith
+    python -m installer --destdir="$pkgdir" dist/*.whl
+    install -Dm644 README.md "$pkgdir/usr/share/doc/qgsmith/README.md"
+
+    cd "$pkgdir"
+    export PYTHONPATH="$pkgdir$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+    local shell
+    for shell in bash zsh fish; do
+        _QGSMITH_COMPLETE="source_$shell" usr/bin/qgsmith > "$srcdir/$shell.completion"
+    done
+    install -Dm644 "$srcdir/bash.completion" usr/share/bash-completion/completions/qgsmith
+    install -Dm644 "$srcdir/zsh.completion" usr/share/zsh/site-functions/_qgsmith
+    install -Dm644 "$srcdir/fish.completion" usr/share/fish/vendor_completions.d/qgsmith.fish
+}

@@ -7,6 +7,13 @@ from pathlib import Path
 from .distribution import environment_distribution
 from .models import QgisCommand, QgisEnvironment
 
+_FLATPAK_SELECTOR = re.compile(r"[\w.-]+:[\w.-]+\.[\w.-]+/[\w.-]+/[\w.-]+")
+
+
+def is_flatpak_selector(value: str) -> bool:
+    """Recognize an installation name and Flatpak app/arch/branch ref."""
+    return _FLATPAK_SELECTOR.fullmatch(value) is not None
+
 
 class QgisSelectionError(RuntimeError):
     """No unambiguous QGIS environment could be selected."""
@@ -39,14 +46,22 @@ class QgisEnvironmentSelector:
         choose: Callable[[tuple[QgisEnvironment, ...]], QgisEnvironment | None]
         | None = None,
     ) -> QgisEnvironment:
-        """Match a path (including symlinks), exact version or distribution."""
+        """Match a launcher path, Flatpak selector, version or distribution."""
         environments = self._environments
         if selection is not None:
-            path = Path(selection).resolve()
+            path = (
+                None
+                if is_flatpak_selector(selection)
+                else Path(selection).resolve()
+            )
             matches = tuple(
                 env
                 for env in environments
-                if env.command.executable.resolve() == path
+                if selection == env.command.flatpak_selector
+                or (
+                    path is not None
+                    and env.command.executable.resolve() == path
+                )
                 or selection in env.command.arguments[-1:]
                 or _matches_version(env.version, selection)
                 or environment_distribution(env) == selection
@@ -58,7 +73,8 @@ class QgisEnvironmentSelector:
             if len(matches) > 1:
                 raise QgisSelectorInputError(
                     f"Ambiguous QGIS selection '{selection}'; specify "
-                    "a unique executable path, version or distribution"
+                    "a unique launcher path, Flatpak selector, "
+                    "version or distribution"
                 )
             return matches[0]
         if not environments:
