@@ -8,6 +8,7 @@ Repository: [https://github.com/nextgis/qgsmith](https://github.com/nextgis/qgsm
 ## Features
 
 - Start from a minimal plugin, Processing provider, dock or dialog template.
+- [Migrate an existing plugin](#migrating-an-existing-plugin) from `metadata.txt`, pb_tool or qgis-plugin-ci.
 - Discover QGIS and NextGIS installations, including Flatpak, and select one per project.
 - Compile Qt Designer forms and resources, manage translations and rebuild on changes.
 - Configure development tools, check plugin archives and publish releases.
@@ -90,19 +91,13 @@ and `qgsmith project create --help` to explore templates and layouts.
 
 ## Migrating an existing plugin
 
-Run these commands from the repository root of the plugin:
+From the root of your existing plugin project, run:
 
 ```bash
-qgsmith project migrate --dry-run
 qgsmith project migrate
-qgsmith project check
 ```
 
-The wizard imports `metadata.txt`, NextGIS setup, `pb_tool.cfg` and
-qgis-plugin-ci settings. It previews additions and replacements of obsolete
-qgsmith keys in `pyproject.toml`. If several configurations are present,
-choose one. Removing old files requires separate confirmation. Keep them
-until you have checked the build if other tools still use them.
+qgsmith detects `metadata.txt` and settings from pb_tool or qgis-plugin-ci. It shows the proposed changes to `pyproject.toml` and asks for confirmation before writing. Removing old files is optional.
 
 See [migration options and limitations](docs/index.md#migrating-an-existing-plugin).
 
