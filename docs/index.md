@@ -43,9 +43,14 @@ probing QGIS and does not cache its results.
 Run `qgsmith project create` in a terminal to choose a template, layout and
 plugin metadata. Choose `minimal` for a skeleton, `processing` for a provider
 with an example algorithm, or `dock` or `dialog` for a panel or dialog opened
-from the Plugins menu. `--layout root` puts Python files at the project root;
-`--layout src` puts the package under `src/`. Add `--with-tests` to generate
-a pytest smoke test.
+from the Plugins menu. Add `--with-tests` to generate a pytest smoke test.
+For `qgsmith project create maps`, choose the layout relative to `pyproject.toml`:
+
+| Layout | Plugin entry point |
+| --- | --- |
+| `--layout root` (CLI default) | `__init__.py` |
+| `--layout flat` | `maps/__init__.py` |
+| `--layout src` | `src/maps/__init__.py` |
 
 Creation preserves unrelated files in an existing directory. If any planned
 file already exists, qgsmith lists the conflicts and stops. For an existing

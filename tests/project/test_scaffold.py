@@ -39,8 +39,23 @@ def test_layout_root_uses_package_at_project_root(tmp_path: Path) -> None:
     assert data["tool"]["pytest"]["ini_options"]["pythonpath"] == [".."]
 
 
+def test_layout_flat_places_import_package_next_to_toml(tmp_path: Path):
+    ProjectInitializer().initialize(
+        tmp_path, CreateOptions(name="my-plugin", layout="flat")
+    )
+    assert (tmp_path / "my_plugin/__init__.py").is_file()
+    assert not (tmp_path / "__init__.py").exists()
+    assert not (tmp_path / "src").exists()
+    tool = parse((tmp_path / "pyproject.toml").read_text())["tool"]
+    assert tool["qgsmith"]["build"]["source"] == "my_plugin"
+    assert tool["hatch"]["build"]["targets"]["wheel"]["packages"] == [
+        "my_plugin"
+    ]
+    assert tool["pytest"]["ini_options"]["pythonpath"] == ["."]
+
+
 def test_unknown_layout_raises(tmp_path: Path) -> None:
     with pytest.raises(InitError, match="layout"):
         ProjectInitializer().initialize(
-            tmp_path, CreateOptions(name="my-plugin", layout="flat")
+            tmp_path, CreateOptions(name="my-plugin", layout="unknown")
         )

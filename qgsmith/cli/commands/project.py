@@ -63,6 +63,7 @@ _CREATE_TEMPLATES = {
 _CREATE_LAYOUTS = {
     "root": "Python files at the project root",
     "src": "Python package under src/",
+    "flat": "Python package alongside pyproject.toml",
 }
 
 
@@ -108,7 +109,7 @@ def create_project(
         None, "--with-tests/--no-tests", help="Include a pytest smoke test."
     ),
     layout: str | None = typer.Option(
-        None, "--layout", help="Source layout: src or root (default)."
+        None, "--layout", help="Source layout: flat, src or root (default)."
     ),
     qgis: str | None = typer.Option(
         None, "--qgis", help="QGIS path, version or distribution for --setup."

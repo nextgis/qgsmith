@@ -115,5 +115,5 @@ def test_layout_root_places_package_at_project_root(tmp_path: Path) -> None:
 def test_unknown_layout_raises(tmp_path: Path) -> None:
     with pytest.raises(InitError, match="layout"):
         ProjectInitializer().initialize(
-            tmp_path, CreateOptions(name="my-plugin", layout="flat")
+            tmp_path, CreateOptions(name="my-plugin", layout="unknown")
         )

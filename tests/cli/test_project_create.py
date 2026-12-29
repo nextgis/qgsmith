@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 import json
+from zipfile import ZipFile
 
 import pytest
 from tomlkit import parse
@@ -11,6 +12,38 @@ from qgsmith.cli.commands import project
 from qgsmith.cli.runtime import Output
 
 runner = CliRunner()
+
+
+@pytest.mark.parametrize(
+    "layout,source", [("flat", "maps"), ("src", "src/maps"), ("root", ".")]
+)
+def test_layout_builds_same_plugin(tmp_path, monkeypatch, layout, source):
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(
+        app,
+        [
+            "project",
+            "create",
+            "maps",
+            "--layout",
+            layout,
+            "--no-input",
+            "--no-setup",
+            "--with-tests",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    root = tmp_path / "maps"
+    assert (root / source / "__init__.py").is_file()
+    if layout != "root":
+        (root / "maintenance.py").touch()
+    result = runner.invoke(app, ["--project", "maps", "package", "build"])
+    assert result.exit_code == 0, result.output
+    with ZipFile(root / "dist/maps-0.1.0.zip") as archive:
+        assert {n for n in archive.namelist() if n.endswith(".py")} == {
+            "maps/__init__.py",
+            "maps/plugin.py",
+        }
 
 
 def test_dotted_plugin_directory_is_rejected_before_creation(

@@ -35,7 +35,7 @@ def test_processing_provider_id_is_namespaced_without_normalization_collisions(
     assert len(provider_ids) == len(names)
 
 
-@pytest.mark.parametrize("layout", ["src", "root"])
+@pytest.mark.parametrize("layout", ["flat", "src", "root"])
 @pytest.mark.parametrize(
     "template", ["minimal", "processing", "dock", "dialog"]
 )

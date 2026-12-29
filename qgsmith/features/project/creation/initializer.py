@@ -44,7 +44,7 @@ class CreateOptions:
     qgis_min_version: str = "3.40"
     qgis_max_version: str = "4.99"
     with_tests: bool = False
-    layout: str = "src"  # "src" or "root"
+    layout: str = "src"
     progress: Callable[[str], None] | None = None
     template: str = "minimal"
     version: str = "0.1.0"
@@ -105,9 +105,9 @@ class ProjectInitializer:
     def plan(self, root: Path, options: CreateOptions) -> CreationPlan:
         """Render all files and detect unsafe paths before any write."""
         package_name = self.source_package_name(options.name)
-        if options.layout not in ("src", "root"):
+        if options.layout not in ("flat", "src", "root"):
             raise CreateInputError(
-                "--layout", "Unknown layout; choose src or root"
+                "--layout", "Unknown layout; choose flat, src or root"
             )
         if options.template not in Templates.PLUGINS:
             raise CreateInputError("--template", "Choose a listed template")
@@ -118,9 +118,11 @@ class ProjectInitializer:
         if unsafe:
             self._raise_conflicts(root, unsafe)
         root = Path(os.path.abspath(root))
-        source = (
-            root / "src" / package_name if options.layout == "src" else root
-        )
+        source = {
+            "root": root,
+            "flat": root / package_name,
+            "src": root / "src" / package_name,
+        }[options.layout]
         files = self._render_files(root, source, package_name, options)
         plan = CreationPlan(
             root, package_name, source, MappingProxyType(files)
@@ -161,21 +163,23 @@ class ProjectInitializer:
         plugin = Templates.PLUGINS[options.template]
         # Encode the project ID reversibly in Processing's lowercase alphabet.
         provider_id = f"qgsmith_{options.name.encode('ascii').hex()}"
-        packages = (
-            f'["src/{package_name}"]' if options.layout == "src" else '["."]'
+        package = source.relative_to(root).as_posix()
+        import_root = (
+            ".."
+            if source == root
+            else source.parent.relative_to(root).as_posix()
         )
-        pythonpath = '["src"]' if options.layout == "src" else '[".."]'
         substitutions = {
             "project_name": options.name,
             "package_name": package_name,
             "provider_id": provider_id,
-            "source_path_literal": repr(source.relative_to(root).as_posix()),
+            "source_path_literal": repr(package),
             "source_files_literal": repr(("__init__.py", *plugin)),
             "requires_qgis_runtime": repr(options.template != "minimal"),
-            "source": source.relative_to(root).as_posix(),
+            "source": package,
             "qgis_min_version": options.qgis_min_version,
-            "packages": packages,
-            "pythonpath": pythonpath,
+            "packages": f'["{package}"]',
+            "pythonpath": f'["{import_root}"]',
             "display_name_literal": repr(metadata["display-name"]),
             "plugin_flags": (
                 "has-processing-provider = true\n"
