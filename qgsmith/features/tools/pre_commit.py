@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Structurally merge the qgsmith pre-commit preset."""
 
 import shutil

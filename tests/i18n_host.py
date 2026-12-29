@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Supply the QGIS module names in isolated tests with a chosen Qt binding."""
 
 import sys

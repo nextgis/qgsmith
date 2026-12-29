@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Run inside QGIS Python without importing the qgsmith CLI."""
 
 import io

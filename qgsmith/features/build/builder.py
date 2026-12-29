@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Build a QGIS plugin into a mapping of source files to plugin paths."""
 
 import os

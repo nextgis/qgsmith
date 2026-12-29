@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 from configparser import ConfigParser
 from importlib import import_module
 from zipfile import ZipFile

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Bounded, platform-specific sources of QGIS executable candidates."""
 
 import os

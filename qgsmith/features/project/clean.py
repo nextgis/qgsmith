@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 import os
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass

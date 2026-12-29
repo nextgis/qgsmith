@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 from pathlib import Path
 
 import pytest
@@ -17,9 +19,9 @@ def test_layout_src_uses_src_package(tmp_path: Path) -> None:
 
     assert (tmp_path / "src" / "my_plugin" / "__init__.py").is_file()
     data = parse((tmp_path / "pyproject.toml").read_text(encoding="utf-8"))
-    assert data["tool"]["hatch"]["build"]["targets"]["wheel"][
-        "packages"
-    ] == ["src/my_plugin"]
+    assert data["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"] == [
+        "src/my_plugin"
+    ]
     assert data["tool"]["pytest"]["ini_options"]["pythonpath"] == ["src"]
 
 
@@ -31,9 +33,9 @@ def test_layout_root_uses_package_at_project_root(tmp_path: Path) -> None:
     assert (tmp_path / "__init__.py").is_file()
     assert not (tmp_path / "src").exists()
     data = parse((tmp_path / "pyproject.toml").read_text(encoding="utf-8"))
-    assert data["tool"]["hatch"]["build"]["targets"]["wheel"][
-        "packages"
-    ] == ["."]
+    assert data["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"] == [
+        "."
+    ]
     assert data["tool"]["pytest"]["ini_options"]["pythonpath"] == [".."]
 
 

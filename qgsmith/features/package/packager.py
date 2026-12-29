@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Create a distributable zip archive for a QGIS plugin."""
 
 import os

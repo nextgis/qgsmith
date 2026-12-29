@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 import json
 from pathlib import Path
 from unittest.mock import Mock

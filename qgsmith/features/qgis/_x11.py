@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Send the same close request as the window manager, via local X11."""
 
 import os

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 import sys
 from importlib import import_module
 from unittest.mock import Mock

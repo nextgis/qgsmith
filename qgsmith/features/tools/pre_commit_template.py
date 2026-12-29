@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Pinned base preset owned by qgsmith."""
 
 from typing import Any

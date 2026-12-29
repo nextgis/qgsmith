@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Submit a version of an existing plugin to the official repository."""
 
 import os

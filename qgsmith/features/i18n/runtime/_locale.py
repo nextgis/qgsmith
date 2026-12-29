@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Resolve the QGIS interface locale, including the regional suffix."""
 
 from qgis.core import QgsApplication, QgsSettings

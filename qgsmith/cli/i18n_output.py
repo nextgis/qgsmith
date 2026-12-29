@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Text and machine-readable views of translation reports."""
 
 import json

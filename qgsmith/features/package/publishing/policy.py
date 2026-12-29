@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Local requirements for updates on plugins.qgis.org."""
 
 import re

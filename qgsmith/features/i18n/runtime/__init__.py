@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Public translation API for QGIS plugins."""
 
 from qgis.PyQt.QtCore import QT_TR_NOOP, QT_TRANSLATE_NOOP

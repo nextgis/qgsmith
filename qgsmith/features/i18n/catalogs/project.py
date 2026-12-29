@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 from collections.abc import Collection, Iterator
 from functools import cached_property
 from itertools import product

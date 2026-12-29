@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Read the source fields shared by translation extraction and metadata.txt."""
 
 from pathlib import Path, PureWindowsPath

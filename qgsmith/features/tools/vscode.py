@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Generate only qgsmith-owned VS Code configuration values."""
 
 from __future__ import annotations

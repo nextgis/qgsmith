@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 from os.path import abspath
 from pathlib import Path
 from typing import Annotated

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 import re
 from collections.abc import Sequence
 from contextlib import nullcontext

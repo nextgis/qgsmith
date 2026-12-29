@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path

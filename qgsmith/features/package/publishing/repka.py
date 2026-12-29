@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 from collections.abc import Callable
 from hashlib import sha256
 

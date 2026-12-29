@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 from pathlib import Path
 
 from qgsmith.features.project.context import ProjectContext

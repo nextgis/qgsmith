@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Structural management of the qgsmith-owned Ruff project configuration."""
 
 from pathlib import Path

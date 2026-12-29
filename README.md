@@ -138,6 +138,17 @@ automatic reload in a running QGIS session is currently unavailable.
 
 ## Development
 
+With `pre-commit` and Go installed, enable the Git hook once per clone:
+
+```bash
+pre-commit install
+pre-commit run --all-files
+```
+
+The hooks add SPDX headers to Python files, run Ruff, and check syntax,
+whitespace, merge conflicts, filenames, large additions and private keys.
+Review automatic fixes and stage them before retrying a commit.
+
 Build the Sphinx guide from the repository root with Python 3.13:
 
 ```bash

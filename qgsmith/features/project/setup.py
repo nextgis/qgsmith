@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Prepare an existing project for development with QGIS."""
 
 from collections.abc import Callable

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Check release inputs against an anonymously advertised Git revision."""
 
 import ast

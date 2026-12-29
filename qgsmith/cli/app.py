@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Register and run the qgsmith command-line application."""
 
 from collections.abc import Callable

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Domain models for QGIS runtime discovery."""
 
 from dataclasses import dataclass

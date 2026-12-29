@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 from qgsmith.features.forms.compiler import compile_forms
 from qgsmith.features.i18n.checks.project import analyze_command
 from qgsmith.features.i18n.compilation.compiler import Delivery

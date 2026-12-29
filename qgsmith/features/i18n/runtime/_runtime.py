@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Standalone Qt catalog loader for packaged plugins."""
 
 import json

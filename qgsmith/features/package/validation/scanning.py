@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Run offline scanners against unpacked files without loading plugin code."""
 
 import json

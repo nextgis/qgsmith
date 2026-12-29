@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path

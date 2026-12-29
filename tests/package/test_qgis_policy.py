@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 from unittest.mock import Mock
 from zipfile import ZipFile
 

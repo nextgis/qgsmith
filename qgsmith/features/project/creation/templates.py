@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Template strings for the scaffolded plugin project.
 
 Every template uses :class:`string.Template` so substitutions are explicit

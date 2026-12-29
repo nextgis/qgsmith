@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Prepare project and standalone catalog exchange operations."""
 
 import re

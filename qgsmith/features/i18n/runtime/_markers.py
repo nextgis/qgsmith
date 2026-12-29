@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Qt-style translation calls and deferred translation markers."""
 
 from qgis.PyQt.QtCore import QCoreApplication, QObject

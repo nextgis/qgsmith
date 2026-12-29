@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Normalize Qt TS line deltas before moving or removing messages."""
 
 from collections.abc import Iterator

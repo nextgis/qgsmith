@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Discover and close running QGIS Desktop instances."""
 
 from __future__ import annotations

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Persistent qgsmith configuration stored in .qgsmith/configure.json."""
 
 import json

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager

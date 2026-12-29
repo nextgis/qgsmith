@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 import shutil
 from pathlib import Path
 from subprocess import CalledProcessError, CompletedProcess

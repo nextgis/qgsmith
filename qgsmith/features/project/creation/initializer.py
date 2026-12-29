@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Prepare and write a QGIS plugin scaffold."""
 
 import keyword

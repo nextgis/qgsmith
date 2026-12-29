@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Install and uninstall a built plugin into a target directory."""
 
 import json

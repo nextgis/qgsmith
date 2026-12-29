@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Read literal declarations from the plugin payload without importing QGIS."""
 
 import ast

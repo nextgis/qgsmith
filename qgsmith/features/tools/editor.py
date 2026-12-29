@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Editor-neutral Python configuration derived from a QGIS environment."""
 
 from __future__ import annotations

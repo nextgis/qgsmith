@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Validate QGIS candidates without importing QGIS into qgsmith."""
 
 import json

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Generate the qgsmith-owned portion of a project's .gitignore."""
 
 from abc import ABC, abstractmethod

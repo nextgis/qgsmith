@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Select a discovered QGIS runtime without terminal I/O."""
 
 import re

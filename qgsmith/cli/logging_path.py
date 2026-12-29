@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Keep diagnostic logs separate from command inputs and project files."""
 
 import os

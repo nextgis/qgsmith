@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Locate and describe a qgsmith project."""
 
 import re

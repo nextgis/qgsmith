@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Validate the Qt gettext profile and recover developer hints."""
 
 import re

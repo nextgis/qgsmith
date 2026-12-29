@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Prepare and publish project translation catalog changes."""
 
 from dataclasses import dataclass, replace

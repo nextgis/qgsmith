@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 from qgsmith.features.project.context import ProjectContext
 
 from ..catalogs.project import CatalogAction, analyze

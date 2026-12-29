@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Managed text block support for configuration files."""
 
 from dataclasses import dataclass

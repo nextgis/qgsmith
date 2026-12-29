@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path

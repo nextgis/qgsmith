@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Validate contributions to one primary catalog before writing."""
 
 from collections import Counter

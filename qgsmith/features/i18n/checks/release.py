@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Check release coverage against active source keys, including missing IDs."""
 
 from dataclasses import dataclass

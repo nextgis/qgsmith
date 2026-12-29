@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Index plugin sources without opening translation catalogs."""
 
 import io

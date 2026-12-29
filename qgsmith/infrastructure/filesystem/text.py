@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Safe filesystem operations used by feature services."""
 
 import ctypes

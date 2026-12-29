@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Coordinate fresh candidate discovery and validation."""
 
 import re

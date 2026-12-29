@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Install and verify independent copies of the plugin translation runtime."""
 
 import json

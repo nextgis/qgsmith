@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """JSONC document persistence.
 
 Comments are retained when a document is rewritten. Values are serialized as

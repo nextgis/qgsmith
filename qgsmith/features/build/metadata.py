@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Render QGIS metadata from project settings and translated text."""
 
 import logging

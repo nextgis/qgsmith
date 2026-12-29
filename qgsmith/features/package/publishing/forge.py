@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 """Create releases for existing tags using the authenticated forge CLI."""
 
 import json
