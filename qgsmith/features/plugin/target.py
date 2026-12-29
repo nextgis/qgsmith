@@ -24,7 +24,6 @@ from qgsmith.features.qgis.probe import QgisProbeError
 from qgsmith.features.qgis.selection import (
     QgisEnvironmentSelector,
     QgisSelectorInputError,
-    same_command,
 )
 from qgsmith.features.qgis.service import QgisDiscoveryService
 
@@ -64,8 +63,8 @@ def configured_target(
         ):
             raise
         environment = service.probe_command(QgisCommand(path))
-    target = configuration.targets.get(environment_distribution(environment))
-    if target is None or not same_command(target.command, environment.command):
+    target = configuration.target_for(environment.command)
+    if target is None:
         raise PluginProfileError(
             "No configured profile for the selected QGIS runtime. "
             "Run `qgsmith project setup --qgis …` first."

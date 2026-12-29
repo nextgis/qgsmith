@@ -64,6 +64,30 @@ def test_read_legacy_configuration_preserves_targets_and_active(tmp_path):
     assert cache.read() == loaded
 
 
+def test_profiles_survive_switching_between_flatpak_installations(tmp_path):
+    cache = ConfigurationCache(tmp_path)
+
+    def target(channel, profile):
+        command = QgisCommand(
+            Path("/usr/bin/flatpak"), ("run", f"com.nextgis.ngqgis.{channel}")
+        )
+        return replace(
+            _target(profile), command=command, distribution="nextgis-flatpak"
+        )
+
+    ltr = target("ltr", "stable")
+    edge = target("edge", "testing")
+    cache.write(Configuration().with_target(ltr).with_target(edge))
+    saved = cache.read()
+    assert saved.active_target == edge
+    assert saved.target_for(ltr.command) == ltr
+    updated = target("ltr", "another")
+    cache.write(saved.with_target(updated))
+    assert cache.read().active_target == updated
+    assert cache.read().target_for(edge.command) == edge
+    assert len(cache.read().targets) == 2
+
+
 def test_read_missing_raises(tmp_path: Path) -> None:
     with pytest.raises(ConfigurationError, match="project setup"):
         ConfigurationCache(tmp_path).read()

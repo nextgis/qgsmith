@@ -226,7 +226,8 @@ qgsmith plugin info
 
 Isolated profiles live in `.qgsmith/profiles/`. New profiles default to the
 user scope. Use `--user` or `--isolated` to distinguish identical names.
-`profile use` saves the choice. A one-off `qgis run --profile dev --isolated`
+`profile use` saves a separate choice for each installation, including
+NextGIS LTR and Edge. A one-off `qgis run --profile dev --isolated`
 does not change it. Before removing a profile, close QGIS and select a
 different profile. Review `profile remove dev --isolated --dry-run` first:
 removal deletes the profile's settings and installed plugins. It requires

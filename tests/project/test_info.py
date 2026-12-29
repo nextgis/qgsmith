@@ -342,6 +342,54 @@ def test_info_leaves_selection_unknown_when_targets_are_ambiguous(
     assert _snapshot(tmp_path) == before
 
 
+def test_info_keeps_installation_and_profile_separate_after_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: CliRunner
+) -> None:
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "maps"\n')
+    profile = tmp_path / "profiles/default"
+    launcher = tmp_path / "flatpak"
+    targets = {
+        channel: QgisTarget(
+            channel,
+            QgisCommand(tmp_path / channel / "qgis"),
+            "default",
+            profile.parent,
+            profile,
+            profile / "python/plugins",
+        )
+        for channel in ("vanilla", "nextgis")
+    }
+    selected = QgisCommand(
+        launcher,
+        (
+            "run",
+            "--system",
+            "--arch=x86_64",
+            "--branch=stable",
+            "org.qgis.qgis",
+        ),
+    )
+    ConfigurationCache(tmp_path).write(
+        Configuration(targets=targets, installation=selected)
+    )
+    before = _snapshot(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["project", "info", "--json"])
+    text = runner.invoke(app, ["project", "info"])
+    assert result.exit_code == text.exit_code == 0
+    report = json.loads(result.stdout)
+    assert report["data"]["qgis"] == {
+        "distribution": None,
+        "command": selected.to_dict(),
+    }
+    assert report["data"]["profile"] is None
+    assert report["warnings"] == []
+    assert f"Selected QGIS: {selected.flatpak_selector}" in text.stdout
+    assert "Selected profile: Not selected" in text.stdout
+    assert _snapshot(tmp_path) == before
+
+
 def test_info_help_works_without_project_and_invalid_explicit_path_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: CliRunner
 ) -> None:

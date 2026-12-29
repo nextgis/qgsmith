@@ -526,6 +526,7 @@ def _clean_text(
 def _info_data(info: ProjectInfo) -> dict[str, object]:
     minimum, maximum = info.qgis_bounds or (None, None)
     target = info.target
+    command = info.qgis_command
     return {
         "package": info.project.package_name,
         "version": info.version,
@@ -545,10 +546,10 @@ def _info_data(info: ProjectInfo) -> dict[str, object]:
             "requiresPlugins": info.requires_plugins,
         },
         "qgis": {
-            "distribution": target.distribution,
-            "command": target.command.to_dict(),
+            "distribution": target.distribution if target else None,
+            "command": command.to_dict(),
         }
-        if target
+        if command is not None
         else None,
         "profile": {
             "name": target.profile,
@@ -571,12 +572,15 @@ def _info_text(info: ProjectInfo) -> str:
     project = info.project
     name = str(info.metadata.get("name", project.name))
     target = info.target
+    command = info.qgis_command
     selection = "Unknown" if info.selection_warning else "Not selected"
-    qgis = (
-        f"{target.distribution} ({shlex.join(target.command.invocation())})"
-        if target
-        else selection
-    )
+    qgis = selection
+    if command is not None:
+        qgis = command.installation_selector
+        if target is not None:
+            qgis = (
+                f"{target.distribution} ({shlex.join(command.invocation())})"
+            )
     profile = (
         f"{target.profile} ({target.selected_profile.kind.value}, "
         f"{target.profile_dir})"

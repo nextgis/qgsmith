@@ -8,8 +8,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from qgsmith.features.qgis._environment import runtime_environment
+from qgsmith.features.qgis._environment import (
+    probe_host_environment,
+    runtime_environment,
+)
 from qgsmith.features.qgis.models import QgisEnvironment, QgisEnvironmentType
 
 
@@ -140,30 +144,41 @@ class QgisProfileProbe:
             )
             else "qgis"
         )
-        script = (
-            _FLATPAK_PROFILE_SCRIPT
-            if environment.environment_type
-            in (
-                QgisEnvironmentType.FLATPAK,
-                QgisEnvironmentType.NEXTGIS_FLATPAK,
-            )
-            else _PROFILE_SCRIPT
+        sandboxed = environment.environment_type in (
+            QgisEnvironmentType.FLATPAK,
+            QgisEnvironmentType.NEXTGIS_FLATPAK,
         )
-        command = environment.python_command.invocation("-c", script, family)
-        try:
-            result = self._run(
-                command,
-                check=False,
-                capture_output=True,
-                stdin=subprocess.DEVNULL,
-                text=True,
-                timeout=30,
-                env=runtime_environment(
-                    environment.command.executable,
-                    environment.python_command.executable,
-                    prefix=environment.prefix,
-                ),
+        script = _FLATPAK_PROFILE_SCRIPT if sandboxed else _PROFILE_SCRIPT
+        python = environment.python_command
+        command = python.invocation("-s", "-B", "-c", script, family)
+        if sandboxed:
+            command = (*command[:2], "--cwd=/", *command[2:])
+            env = probe_host_environment()
+        else:
+            env = runtime_environment(
+                environment.command.executable,
+                python.executable,
+                prefix=environment.prefix,
+                for_probe=True,
             )
+            for variable in (
+                "QGIS_CUSTOM_CONFIG_PATH",
+                "QGIS_GLOBAL_SETTINGS_FILE",
+            ):
+                if path := env.get(variable):
+                    env[variable] = str(Path(path).absolute())
+        try:
+            with TemporaryDirectory(prefix="qgsmith-profiles-") as cwd:
+                result = self._run(
+                    command,
+                    check=False,
+                    capture_output=True,
+                    stdin=subprocess.DEVNULL,
+                    text=True,
+                    timeout=30,
+                    env=env,
+                    cwd=cwd,
+                )
         except (OSError, subprocess.SubprocessError) as error:
             raise QgisProfileError(
                 f"Could not start QGIS Python: {error}"

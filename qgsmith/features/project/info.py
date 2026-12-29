@@ -14,6 +14,7 @@ from qgsmith.features.build.versions import (
 )
 from qgsmith.features.forms.compiler import form_targets
 from qgsmith.features.i18n.config import project_config
+from qgsmith.features.qgis.models import QgisCommand
 from qgsmith.features.resources.compiler import collections
 
 from .configuration import ConfigurationCache, ConfigurationError, QgisTarget
@@ -30,7 +31,8 @@ from .metadata import (
 class ProjectInfo:
     """Describe project inputs, output locations and the saved QGIS choice.
 
-    The saved choice does not establish that QGIS or DevTools is available.
+    The installation can be selected before a profile is configured. The
+    saved choice does not establish that QGIS or DevTools is available.
     Component paths are project-relative and catalog entries are configured
     patterns; the report does not verify generated artifacts.
     """
@@ -42,6 +44,7 @@ class ProjectInfo:
     qgis_bounds: tuple[str, str] | None
     requires_plugins: tuple[str, ...]
     configuration: Path
+    qgis_command: QgisCommand | None
     target: QgisTarget | None
     selection_warning: str | None
     forms: tuple[str, ...]
@@ -62,18 +65,33 @@ class ProjectInfo:
         configuration = cache.read_or_default()
         target = None
         selection_warning = None
-        if configuration.active is None and len(configuration.targets) > 1:
-            selectors = ", ".join(sorted(configuration.targets))
+        command = configuration.preferred_command
+        if (
+            configuration.installation is None
+            and configuration.active is None
+            and len(configuration.targets) > 1
+        ):
+            targets = configuration.targets.values()
+            distributions = {t.distribution for t in targets}
+            selectors = ", ".join(
+                sorted(
+                    distributions
+                    if len(distributions) == len(targets)
+                    else (t.command.installation_selector for t in targets)
+                )
+            )
             selection_warning = (
                 "Multiple configured targets; run "
                 "`qgsmith project setup --qgis SELECTOR` "
                 f"with one of: {selectors}"
             )
-        elif configuration.targets or configuration.active is not None:
+        else:
             try:
-                target = configuration.active_target
+                target = configuration.configured_target
             except ConfigurationError as error:
                 selection_warning = str(error)
+            if target is not None and command is None:
+                command = target.command
 
         settings = project.qgsmith_settings
         project_settings = project.project_settings
@@ -101,6 +119,7 @@ class ProjectInfo:
             if dependencies
             else (),
             configuration=cache.path,
+            qgis_command=command,
             target=target,
             selection_warning=selection_warning,
             forms=tuple(

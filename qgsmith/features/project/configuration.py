@@ -152,22 +152,30 @@ class Configuration:
 
     @property
     def active_target(self) -> QgisTarget:
+        """Require a uniquely selected, configured profile."""
+        target = self.configured_target
+        if target is not None:
+            return target
+        reason = (
+            "No QGIS targets configured"
+            if self.installation is None
+            else "No configured profile for the selected QGIS installation"
+        )
+        raise ConfigurationError(
+            f"{reason}; run `qgsmith project setup` first"
+        )
+
+    @property
+    def configured_target(self) -> QgisTarget | None:
+        """Return the matching profile target, if one has been configured.
+
+        :raises ConfigurationError: If the saved targets do not identify a
+            unique selection.
+        """
         if self.installation is not None:
-            matches = [
-                target
-                for target in self.targets.values()
-                if same_command(target.command, self.installation)
-            ]
-            if len(matches) == 1:
-                return matches[0]
-            raise ConfigurationError(
-                "No unique configured profile for the selected QGIS "
-                "installation; run `qgsmith project setup`"
-            )
-        if not self.targets:
-            raise ConfigurationError(
-                "No QGIS targets configured; run `qgsmith project setup` first"
-            )
+            return self.target_for(self.installation)
+        if self.active is None and not self.targets:
+            return None
         if self.active is None and len(self.targets) > 1:
             raise ConfigurationError(
                 "Multiple configured targets; pass --qgis or run project setup"
@@ -196,11 +204,35 @@ class Configuration:
             "active": self.active,
         }
 
+    def target_for(self, command: QgisCommand) -> QgisTarget | None:
+        """Find a saved profile by launcher and arguments."""
+        matches = [
+            target
+            for target in self.targets.values()
+            if same_command(target.command, command)
+        ]
+        if len(matches) > 1:
+            raise ConfigurationError(
+                "No unique configured profile for the selected QGIS "
+                "installation; run `qgsmith project setup`"
+            )
+        return matches[0] if matches else None
+
     def with_target(self, target: QgisTarget) -> "Configuration":
-        """Make the selected profile and its runtime active."""
+        """Keep one profile per installation, even within a distribution."""
+        key = target.distribution
+        for name, saved in self.targets.items():
+            if same_command(saved.command, target.command):
+                key = name
+                break
+        else:
+            index = 1
+            while key in self.targets:
+                index += 1
+                key = f"{target.distribution}#{index}"
         return Configuration(
-            targets={**self.targets, target.distribution: target},
-            active=target.distribution,
+            targets={**self.targets, key: target},
+            active=key,
             installation=target.command,
         )
 
@@ -220,7 +252,9 @@ class Configuration:
                 raise ConfigurationError(
                     "configure.json 'targets' entries must be objects"
                 )
-            targets[name] = QgisTarget.from_dict(name, target_value)
+            targets[name] = QgisTarget.from_dict(
+                name.partition("#")[0], target_value
+            )
         active = value.get("active")
         if active is not None and not isinstance(active, str):
             raise ConfigurationError(

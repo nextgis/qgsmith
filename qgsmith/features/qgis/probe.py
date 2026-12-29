@@ -3,7 +3,6 @@
 """Validate QGIS candidates without importing QGIS into qgsmith."""
 
 import json
-import os
 import platform
 import re
 import subprocess
@@ -20,6 +19,7 @@ from qgsmith.features.qgis.models import (
 
 from ._environment import (
     flatpak_runtime_options,
+    probe_host_environment,
     runtime_environment,
     windows_layout,
 )
@@ -151,7 +151,7 @@ class QgisProbe:
         return self._run_python_probe(
             candidate,
             command,
-            env=_probe_host_environment(),
+            env=probe_host_environment(),
             script=_FLATPAK_PROBE_SCRIPT,
         )
 
@@ -402,10 +402,3 @@ class QgisProbe:
 def _optional_version(value: dict[str, object], key: str) -> str | None:
     version = value.get(key)
     return version if isinstance(version, str) and version else None
-
-
-def _probe_host_environment() -> dict[str, str]:
-    env = os.environ.copy()
-    env.pop("PYTHONPATH", None)
-    env.pop("PYTHONHOME", None)
-    return env

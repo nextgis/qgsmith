@@ -109,6 +109,10 @@ def test_use_saves_only_installation_and_refuses_ambiguous_version(
     assert json.loads(result.stdout)["data"]["command"] == [
         str(selected.executable)
     ]
+    info = runner.invoke(app, ["--project", str(project), "project", "info"])
+    assert info.exit_code == 0, info.output
+    assert f"Selected QGIS: {selected.executable}" in info.stdout
+    assert "Selected profile: Not selected" in info.stdout
     assert cache.path.read_bytes() == saved
     assert not (project / ".qgsmith/profiles").exists()
 
@@ -223,6 +227,16 @@ def test_flatpak_selectors_round_trip_from_list_to_info_and_use(
     assert info.exit_code == 0, info.output
     assert json.loads(info.stdout)["data"]["selector"] == selected
     assert len(probes) == 1 and "--system" in probes[0]
+    probes.clear()
+    info = runner.invoke(
+        app, ["--project", str(project), "project", "info", "--json"]
+    )
+    assert info.exit_code == 0, info.output
+    report = json.loads(info.stdout)
+    assert report["data"]["qgis"]["command"] == saved.to_dict()
+    assert report["data"]["profile"] is None
+    assert report["warnings"] == []
+    assert not probes
     installations.remove("system")
     probes.clear()
     text = runner.invoke(app, [*command, "list"])

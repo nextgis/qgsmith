@@ -15,7 +15,6 @@ from qgsmith.features.project.configuration import (
     QgisTarget,
 )
 from qgsmith.features.project.context import ProjectNotFoundError
-from qgsmith.features.qgis.distribution import environment_distribution
 from qgsmith.features.qgis.models import QgisCommand, QgisEnvironment
 from qgsmith.features.qgis.probe import QgisProbeError
 from qgsmith.features.qgis.selection import (
@@ -155,12 +154,7 @@ class LaunchContext:
                 return self.configuration.active_target
             except ConfigurationError:
                 return None
-        saved = self.configuration.targets.get(
-            environment_distribution(environment)
-        )
-        if saved and same_command(saved.command, environment.command):
-            return saved
-        return None
+        return self.configuration.target_for(environment.command)
 
     def profile_catalog(
         self,

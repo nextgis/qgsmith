@@ -130,6 +130,31 @@ def test_profile_commands_share_scope_and_save_only_on_use(workspace):
     assert cache.path.read_bytes() == original_config
 
 
+def test_info_uses_saved_isolated_profile_with_explicit_runtime(
+    workspace, monkeypatch
+):
+    project, user_root = workspace
+    profile = ProfileCatalog(user_root, project).create(
+        "work", ProfileKind.ISOLATED
+    )
+    command = ["--project", str(project), "profile"]
+    selected = RUNNER.invoke(app, [*command, "use", "work", "--isolated"])
+    assert selected.exit_code == 0, selected.output
+    config = ConfigurationCache(project).path
+    before = config.read_bytes()
+
+    def forbid_probe(*args):
+        pytest.fail("a saved isolated profile does not use the user root")
+
+    monkeypatch.setattr(QgisProfileProbe, "probe", forbid_probe)
+    result = RUNNER.invoke(
+        app, [*command, "info", "--qgis", "4.4.1", "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["data"]["path"] == str(profile.directory)
+    assert config.read_bytes() == before
+
+
 def test_setup_resolves_existing_profiles_with_type(workspace, monkeypatch):
     project, user_root = workspace
     command = ["--project", str(project), "project", "setup", "--no-vscode"]

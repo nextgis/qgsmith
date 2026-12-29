@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+from subprocess import CompletedProcess
 
 import pytest
 
@@ -20,7 +21,11 @@ from qgsmith.features.profile.resolver import (
 )
 from qgsmith.features.project.configuration import QgisTarget
 from qgsmith.features.qgis.distribution import QgisDistribution
-from qgsmith.features.qgis.models import QgisCommand
+from qgsmith.features.qgis.models import (
+    QgisCommand,
+    QgisEnvironment,
+    QgisEnvironmentType,
+)
 
 
 def _resolver_for(tmp_path: Path) -> ProfileResolver:
@@ -29,6 +34,57 @@ def _resolver_for(tmp_path: Path) -> ProfileResolver:
         home=tmp_path,
         appdata=tmp_path,
     )
+
+
+@pytest.mark.parametrize("sandboxed", [False, True])
+def test_profile_probe_isolates_python_imports(
+    tmp_path, monkeypatch, sandboxed
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "user-modules"))
+    monkeypatch.setenv("QGIS_CUSTOM_CONFIG_PATH", "relative-profile")
+    monkeypatch.setenv("QGIS_GLOBAL_SETTINGS_FILE", "relative-settings.ini")
+    prefix = tmp_path / "runtime"
+    bindings = prefix / "python"
+    bindings.mkdir(parents=True)
+    if sandboxed:
+        launcher = QgisCommand(tmp_path / "flatpak", ("run", "org.qgis.qgis"))
+        python = QgisCommand(
+            launcher.executable, ("run", "--command=python3", "org.qgis.qgis")
+        )
+        kind = QgisEnvironmentType.FLATPAK
+    else:
+        launcher = QgisCommand(prefix / "qgis")
+        python = QgisCommand(prefix / "bin/python3")
+        kind = QgisEnvironmentType.NATIVE
+    environment = QgisEnvironment(
+        launcher, prefix, bindings, "4.4", python, "3.13", "6.10", "test", kind
+    )
+    root = tmp_path / "profiles"
+
+    def run(command, *, cwd, env, **kwargs):
+        assert Path(cwd) != tmp_path and Path(cwd).is_dir()
+        assert command[-5:-2] == ("-s", "-B", "-c")
+        if sandboxed:
+            assert command[:4] == (
+                str(launcher.executable),
+                "run",
+                "--cwd=/",
+                "--command=python3",
+            )
+            assert "PYTHONPATH" not in env
+        else:
+            assert env["PYTHONPATH"] == str(bindings)
+            assert env["QGIS_CUSTOM_CONFIG_PATH"] == str(
+                tmp_path / "relative-profile"
+            )
+            assert env["QGIS_GLOBAL_SETTINGS_FILE"] == str(
+                tmp_path / "relative-settings.ini"
+            )
+        response = json.dumps({"root": str(root), "profiles": []})
+        return CompletedProcess(command, 0, response, "")
+
+    assert QgisProfileProbe(run=run).probe(environment).root == root
 
 
 def test_profile_resolver_uses_default_when_multiple_profiles(

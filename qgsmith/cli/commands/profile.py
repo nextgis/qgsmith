@@ -284,24 +284,22 @@ class _ProfileContext(LaunchContext):
         for_use: bool = False,
     ) -> ProfileCatalog:
         self._saved = self.saved_target()
-        if for_use:
+        environment = None
+        if for_use or qgis is not None:
             environment = self.environment(qgis, no_input=no_input)
             self._saved = self.saved_target(environment)
-        else:
-            environment = None
-        needs_user = kind is not ProfileKind.ISOLATED and not (
+        scope = kind
+        if (
             use_saved
-            and kind is None
-            and qgis is None
-            and self._saved is not None
-            and self._saved.selected_profile.kind is ProfileKind.ISOLATED
+            and scope is None
             and name is None
-        )
-        if environment is None and (needs_user or qgis is not None):
+            and (saved := self.saved_profile) is not None
+        ):
+            scope = saved.kind
+        if environment is None and scope is not ProfileKind.ISOLATED:
             environment = self.environment(qgis, no_input=no_input)
             self._saved = self.saved_target(environment)
         self._environment = environment
-        scope = kind if needs_user else ProfileKind.ISOLATED
         return self.profile_catalog(environment, scope, use_saved_root=False)
 
     def save(self, profile: QgisProfile) -> None:

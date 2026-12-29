@@ -5,6 +5,14 @@ import platform
 from pathlib import Path
 
 
+def probe_host_environment() -> dict[str, str]:
+    """Keep host Python overrides out of probes run with sandbox Python."""
+    env = os.environ.copy()
+    env.pop("PYTHONHOME", None)
+    env.pop("PYTHONPATH", None)
+    return env
+
+
 def flatpak_runtime_options(app_id: str) -> tuple[str, ...]:
     """Use sandbox paths when bypassing the Desktop launcher."""
     if app_id not in {"com.nextgis.ngqgis.ltr", "com.nextgis.ngqgis.edge"}:

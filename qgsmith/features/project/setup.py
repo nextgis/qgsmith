@@ -20,7 +20,6 @@ from qgsmith.features.qgis.models import QgisCommand, QgisEnvironment
 from qgsmith.features.qgis.selection import (
     QgisEnvironmentSelector,
     QgisSelectorInputError,
-    same_command,
 )
 from qgsmith.features.qgis.service import QgisDiscoveryService
 from qgsmith.features.tools.editor import (
@@ -158,9 +157,7 @@ class ProjectConfigurator:
         log(f":: Selected QGIS {environment.version} ({distribution})")
         log(f"::   QGIS:   {environment.command.executable}")
         log(f"::   Python: {environment.python_command.executable}")
-        saved = existing.targets.get(distribution)
-        if saved and not same_command(saved.command, environment.command):
-            saved = None
+        saved = existing.target_for(environment.command)
         kind = options.profile_kind
         if saved and options.profile is None:
             kind = kind or saved.selected_profile.kind
