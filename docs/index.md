@@ -1,4 +1,4 @@
-# Translating QGIS plugins with qgsmith
+# QGIS plugin development with qgsmith
 
 ## Arch Linux
 

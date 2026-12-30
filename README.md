@@ -1,9 +1,10 @@
 # qgsmith
 
-`qgsmith` is a command-line tool for developing QGIS plugins. Create a plugin,
-try it in an isolated QGIS profile, and build a ZIP for distribution.
+`qgsmith` is a command-line tool for developing, packaging and publishing
+QGIS plugins in Python. Create a PyQGIS plugin or migrate an existing project,
+run it in an isolated QGIS profile, then build and validate a release ZIP.
 
-Repository: [https://github.com/nextgis/qgsmith](https://github.com/nextgis/qgsmith)
+[Quick start](#starting-a-new-plugin) · [Documentation](https://github.com/nextgis/qgsmith/blob/master/docs/index.md) · [Issue tracker](https://github.com/nextgis/qgsmith/issues)
 
 ## Features
 
@@ -12,6 +13,7 @@ Repository: [https://github.com/nextgis/qgsmith](https://github.com/nextgis/qgsm
 - Discover QGIS and NextGIS installations, including Flatpak, and select one per project.
 - Compile Qt Designer forms and resources, manage translations and rebuild on changes.
 - Configure development tools, check plugin archives and publish releases.
+- Generate CI workflows for Forgejo Actions, GitHub Actions and GitLab CI.
 
 ## Requirements
 
@@ -99,7 +101,7 @@ qgsmith project migrate
 
 qgsmith detects `metadata.txt` and settings from pb_tool or qgis-plugin-ci. It shows the proposed changes to `pyproject.toml` and asks for confirmation before writing. Removing old files is optional.
 
-See [migration options and limitations](docs/index.md#migrating-an-existing-plugin).
+See [migration options and limitations](https://github.com/nextgis/qgsmith/blob/master/docs/index.md#migrating-an-existing-plugin).
 
 ## Which QGIS will run?
 
@@ -130,9 +132,10 @@ is saved, qgsmith uses it automatically.
 
 ## Documentation
 
-The [translation guide](docs/index.md) covers the i18n workflow from
-[your first translation](docs/translations/start.md) to
-[checking the packaged translations](docs/translations/release.md).
+The [development guide](https://github.com/nextgis/qgsmith/blob/master/docs/index.md)
+covers project configuration, builds, CI and releases. For translations, start with
+[your first translation](https://github.com/nextgis/qgsmith/blob/master/docs/translations/start.md)
+and finish by [checking the packaged translations](https://github.com/nextgis/qgsmith/blob/master/docs/translations/release.md).
 
 ## Try the plugin in an isolated profile
 
@@ -203,5 +206,5 @@ qgsmith/
 
 ## License
 
-qgsmith is licensed under the [GNU General Public License](LICENSE),
+qgsmith is licensed under the [GNU General Public License](https://github.com/nextgis/qgsmith/blob/master/LICENSE),
 version 2 or (at your option) any later version (`GPL-2.0-or-later`).

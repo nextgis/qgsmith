@@ -6,7 +6,16 @@ build-backend = "hatchling.build"
 license = "GPL-2.0-or-later"
 name = "qgsmith"
 version = "0.1.0"
-description = "QGIS plugin development helper"
+description = "CLI for developing, packaging and publishing QGIS plugins in Python"
+readme = "README.md"
+keywords = ["qgis", "pyqgis", "qgis-plugin", "pyqt", "plugin-development", "cli", "gis"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: GIS",
+    "Topic :: Software Development :: Build Tools",
+]
 requires-python = ">=3.10"
 dependencies = [
     "markdown-it-py>=4.2.0",
@@ -15,6 +24,11 @@ dependencies = [
     "typer>=0.26",
     "tomlkit>=0.13",
 ]
+
+[project.urls]
+Repository = "https://github.com/nextgis/qgsmith"
+Documentation = "https://github.com/nextgis/qgsmith/blob/master/docs/index.md"
+Issues = "https://github.com/nextgis/qgsmith/issues"
 
 [project.scripts]
 qgsmith = "qgsmith.cli.app:main"
@@ -48,3 +62,6 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["qgsmith"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/.opencode", "/docs/drafts"]
