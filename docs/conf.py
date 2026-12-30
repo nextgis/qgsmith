@@ -27,5 +27,5 @@ autodoc_mock_imports = ["qgis"]
 autodoc_member_order = "bysource"
 add_module_names = False
 html_theme = "alabaster"
-html_title = "qgsmith translation guide"
+html_title = "QGIS plugin development with qgsmith"
 html_sidebars = {"**": ["about.html", "navigation.html", "searchbox.html"]}
