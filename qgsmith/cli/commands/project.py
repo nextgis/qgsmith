@@ -189,6 +189,12 @@ def create_project(
         plan = initializer.plan(destination, options)
     except CreateInputError as error:
         raise typer.BadParameter(str(error), param_hint=error.hint) from error
+    if "-" in options.name:
+        output.warning(
+            f"Plugin name {options.name!r} contains a hyphen. QGIS supports "
+            "this name, but Python import statements do not. "
+            f"Consider using {plan.package_name!r} instead."
+        )
     if interactive:
         _confirm_creation(output, plan, options, setup)
     root = initializer.write(plan, progress=output.detail)

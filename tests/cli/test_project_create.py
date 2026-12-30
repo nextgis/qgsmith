@@ -14,6 +14,23 @@ from qgsmith.cli.runtime import Output
 runner = CliRunner()
 
 
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_hyphen_warning_preserves_name(tmp_path, monkeypatch, flags):
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(
+        app, ["project", "create", "my-plugin", "--no-input", *flags]
+    )
+    assert result.exit_code == 0, result.output
+    if flags:
+        (message,) = json.loads(result.stdout)["warnings"]
+    else:
+        message = result.stderr
+    assert message.count("contains a hyphen") == 1
+    assert "my_plugin" in message
+    config = parse((tmp_path / "my-plugin/pyproject.toml").read_text())
+    assert config["project"]["name"] == "my-plugin"
+
+
 @pytest.mark.parametrize(
     "layout,source", [("flat", "maps"), ("src", "src/maps"), ("root", ".")]
 )

@@ -44,6 +44,10 @@ Run `qgsmith project create` in a terminal to choose a template, layout and
 plugin metadata. Choose `minimal` for a skeleton, `processing` for a provider
 with an example algorithm, or `dock` or `dialog` for a panel or dialog opened
 from the Plugins menu. Add `--with-tests` to generate a pytest smoke test.
+Prefer Python identifiers such as `my_plugin`. QGIS supports `my-plugin`,
+but importing it requires dynamic or relative imports. `project create`
+warns once and keeps the requested plugin name.
+
 For `qgsmith project create maps`, choose the layout relative to `pyproject.toml`:
 
 | Layout | Plugin entry point |
