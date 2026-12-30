@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 license = "GPL-2.0-or-later"
 name = "qgsmith"
-version = "0.1.0"
+version = "1.0.0"
 description = "CLI for developing, packaging and publishing QGIS plugins in Python"
 readme = "README.md"
 keywords = ["qgis", "pyqgis", "qgis-plugin", "pyqt", "plugin-development", "cli", "gis"]
