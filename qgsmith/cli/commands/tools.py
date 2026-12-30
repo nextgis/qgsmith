@@ -32,8 +32,8 @@ from qgsmith.features.project.context import ProjectContext
 from qgsmith.features.qgis.models import QgisEnvironment
 from qgsmith.features.qgis.selection import QgisEnvironmentSelector
 from qgsmith.features.qgis.service import QgisDiscoveryService
+from qgsmith.features.tools.ci import PluginWorkflow
 from qgsmith.features.tools.editor import QgisPythonEditorConfigurationFactory
-from qgsmith.features.tools.forgejo import ForgejoWorkflow
 from qgsmith.features.tools.gitignore import (
     GithubGitignoreSource,
     GitignoreConfigurator,
@@ -72,7 +72,7 @@ def check_tools(
     ctx: typer.Context,
     names: Names = None,
     ci: str | None = typer.Option(
-        None, "--ci", help="Check Forgejo CI files."
+        None, "--ci", help="Check CI files: forgejo, github or gitlab."
     ),
     json_output: Json = False,
     quiet: Quiet = False,
@@ -83,10 +83,12 @@ def check_tools(
 ) -> None:
     """Check selected tool configuration locally without changing files."""
     if ci is not None:
-        if ci != "forgejo" or names:
-            raise typer.BadParameter("Use --ci forgejo separately")
+        if ci not in PluginWorkflow.workflows or names:
+            raise typer.BadParameter(
+                "Use --ci forgejo, github or gitlab separately"
+            )
         project = invocation(ctx).project()
-        paths = ForgejoWorkflow(project).paths
+        paths = PluginWorkflow(project, ci).paths
         _verify_paths(paths)
         missing = [
             str(p.relative_to(project.root)) for p in paths if not p.is_file()
@@ -95,7 +97,7 @@ def check_tools(
             {"missing": missing},
             "Missing: " + ", ".join(missing)
             if missing
-            else "Forgejo CI files present.",
+            else f"{ci} CI files present.",
         )
         if missing:
             raise typer.Exit(1)
@@ -108,20 +110,10 @@ def _report_tools(
 ) -> None:
     project = invocation(ctx).project()
     rows = [_tool_status(project, name) for name in _selected(names)]
-    if not check and (project.root / ForgejoWorkflow.path).is_file():
-        files = ForgejoWorkflow(project).paths
-        _verify_paths(files)
-        rows.append(
-            {
-                "name": "forgejo",
-                "availability": "remote",
-                "executable": None,
-                "configuration": "configured"
-                if all(p.is_file() for p in files)
-                else "needs setup",
-                "detail": str(ForgejoWorkflow.path),
-            }
-        )
+    if not check:
+        for provider, path in PluginWorkflow.workflows.items():
+            if (project.root / path).is_file():
+                rows.append(_ci_status(project, provider, path))
     text = [
         (row["name"], row["availability"], row["configuration"], row["detail"])
         for row in rows
@@ -142,6 +134,20 @@ def _report_tools(
         for row in rows
     ):
         raise typer.Exit(1)
+
+
+def _ci_status(project: ProjectContext, provider: str, path: Path) -> dict:
+    files = PluginWorkflow(project, provider).paths
+    _verify_paths(files)
+    return {
+        "name": provider,
+        "availability": "remote",
+        "executable": None,
+        "configuration": "configured"
+        if all(p.is_file() for p in files)
+        else "needs setup",
+        "detail": str(path),
+    }
 
 
 def _tool_status(project: ProjectContext, name: str) -> dict:
@@ -192,10 +198,10 @@ def setup_tools(
     ctx: typer.Context,
     names: Names = None,
     ci: str | None = typer.Option(
-        None, "--ci", help="Generate CI for forgejo."
+        None, "--ci", help="Generate CI for forgejo, github or gitlab."
     ),
     release: bool = typer.Option(
-        False, "--release", help="Publish tested ZIPs on Forgejo version tags."
+        False, "--release", help="Publish tested ZIPs on version tags."
     ),
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Allow replacement of existing CI files."
@@ -236,18 +242,19 @@ def setup_tools(
     """Configure selected tools and update project configuration files."""
     if ci is not None:
         if (
-            ci != "forgejo"
+            ci not in PluginWorkflow.workflows
             or names
             or all_tools
             or install is not None
             or qgis is not None
         ):
             raise typer.BadParameter(
-                "Use --ci forgejo separately from other tools"
+                "Use --ci forgejo, github or gitlab separately"
             )
         _setup_ci(
             invocation(ctx).project(),
             ctx.obj,
+            ci=ci,
             release=release,
             yes=yes,
             no_input=no_input,
@@ -256,7 +263,7 @@ def setup_tools(
         )
         return
     if release or yes:
-        raise typer.BadParameter("--release and --yes require --ci forgejo")
+        raise typer.BadParameter("--release and --yes require --ci")
     if bool(names) == all_tools:
         raise typer.BadParameter("Specify tool names or --all")
     names = _selected(names)
@@ -315,13 +322,14 @@ def _setup_ci(
     project: ProjectContext,
     output: Output,
     *,
+    ci: str,
     release: bool,
     yes: bool,
     no_input: bool,
     dry_run: bool,
     diff: bool,
 ) -> None:
-    files = ForgejoWorkflow(project).files(release=release)
+    files = PluginWorkflow(project, ci).files(release=release)
     reports = [
         _file_diff(project.root, path, text) for path, text in files.items()
     ]
@@ -333,7 +341,7 @@ def _setup_ci(
     names = [p.relative_to(project.root).as_posix() for p in changes]
     if dry_run or diff:
         item = {
-            "tool": "forgejo",
+            "tool": ci,
             **({"files": reports} if diff else {"paths": names}),
         }
         output.result(
@@ -355,7 +363,7 @@ def _setup_ci(
         _verify_paths(changes)
         AtomicTextWriter().write_many(tuple(changes.items()))
     output.result(
-        {"completed": {"forgejo": names}}, "\n".join(names) or "No changes."
+        {"completed": {ci: names}}, "\n".join(names) or "No changes."
     )
 
 

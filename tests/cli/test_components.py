@@ -47,6 +47,48 @@ def configure(content: str) -> None:
         file.write(content)
 
 
+@pytest.mark.parametrize(
+    "provider,path,repo",
+    [
+        ("github", ".github/workflows/plugin.yml", "owner/maps"),
+        ("gitlab", ".gitlab-ci.yml", "gitlab.com/group/maps"),
+    ],
+)
+def test_ci_platforms(project, provider, path, repo):
+    args = ("tools", "setup", "--ci", provider)
+    workflow = project / path
+    assert run(*args, "--release").exit_code != 0
+    assert not workflow.exists()
+    assert run(*args).exit_code == 0
+    assert "package publish" not in workflow.read_text()
+    assert run("tools", "check", "--ci", provider).exit_code == 0
+    configure(
+        f'\n[tool.qgsmith.publish.{provider}]\nprovider="{provider}"\n'
+        f'repository="{repo}"\ntag="v{{version}}"\n'
+    )
+    assert run(*args, "--release", "--yes").exit_code == 0
+    text = workflow.read_text()
+    assert "forgejo.org" not in text and "git.nautilus.so" not in text
+    assert text.count("package build") == 1
+    assert f"--target {provider} --yes" in text
+    config = yaml.load(text, Loader=yaml.BaseLoader)
+    if provider == "github":
+        assert config["on"]["push"]["tags"] == ["v*"]
+        assert config["permissions"]["contents"] == "read"
+        assert config["jobs"]["release"]["permissions"]["contents"] == "write"
+        assert config["jobs"]["release"]["needs"] == ["build", "desktop"]
+    else:
+        assert config["release"]["needs"] == ["build", "desktop"]
+        assert (
+            config["build"]["artifacts"]["reports"]["dotenv"] == "plugin.env"
+        )
+        assert config["desktop"]["parallel"]["matrix"][0]["QGIS_VERSION"] == [
+            "3.44",
+            "4.4",
+        ]
+    assert data(run(*args, "--release", "--json"))["completed"][provider] == []
+
+
 def test_forgejo_preview_and_update(project):
     args = ("tools", "setup", "--ci", "forgejo")
     root = project / ".forgejo"

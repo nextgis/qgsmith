@@ -1,6 +1,6 @@
 set -eu
 test -n "$UV_INDEX_FORGEJO_PASSWORD"
-index="${GITHUB_SERVER_URL%/}/api/packages/$UV_INDEX_FORGEJO_USERNAME/pypi/simple"
+@INDEX@
 if [ "$1" = build ]; then
     requirement='qgsmith==0.1.0 --hash=sha256:6e16d18404187dde1e752660d48b0a897f930db7d3d37e912208930049a63420'
 else

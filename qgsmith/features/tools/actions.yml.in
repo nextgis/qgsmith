@@ -4,9 +4,9 @@ on:
     branches: [main, master]
 @TAGS@  workflow_dispatch:
 
-jobs:
+@PERMISSIONS@jobs:
   build:
-    runs-on: docker
+    runs-on: @RUNNER@
     timeout-minutes: 15
     container:
       image: qgis/qgis:@IMAGE@
@@ -14,15 +14,15 @@ jobs:
       sha256: ${{ steps.package.outputs.sha256 }}
     steps:
       - run: apt-get update -qq && apt-get install -y --no-install-recommends git nodejs
-      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: @CHECKOUT@
         with:
           persist-credentials: false
-      - run: sh .forgejo/setup.sh build
+      - run: sh .@PROVIDER@/setup.sh build
       - name: Install verified tools
         env:
-          UV_INDEX_FORGEJO_USERNAME: ${{ github.repository_owner }}
+@INDEX@          UV_INDEX_FORGEJO_USERNAME: @USER@
           UV_INDEX_FORGEJO_PASSWORD: ${{ secrets.PACKAGES_TOKEN }}
-        run: sh .forgejo/install.sh build
+        run: sh .@PROVIDER@/install.sh build
       - id: package
         run: |
 @LINT@          .venv/bin/qgsmith project check
@@ -31,7 +31,7 @@ jobs:
           set -- dist/*.zip
           test "$#" = 1 && test -f "$1" || exit 1
           sha256sum "$1" | awk '{print "sha256=" $1}' >> "$GITHUB_OUTPUT"
-      - uses: https://data.forgejo.org/actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5
+      - uses: @UPLOAD@
         with:
           name: plugin
           path: dist/*.zip
@@ -39,7 +39,7 @@ jobs:
 
   desktop:
     needs: build
-    runs-on: docker
+    runs-on: @RUNNER@
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -49,19 +49,19 @@ jobs:
       image: qgis/qgis:${{ matrix.version }}
     steps:
       - run: apt-get update -qq && apt-get install -y --no-install-recommends git nodejs
-      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: @CHECKOUT@
         with:
           persist-credentials: false
-      - uses: https://data.forgejo.org/actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a
+      - uses: @DOWNLOAD@
         with:
           name: plugin
           path: dist
-      - run: sh .forgejo/setup.sh desktop
+      - run: sh .@PROVIDER@/setup.sh desktop
       - name: Install verified test fixtures
         env:
-          UV_INDEX_FORGEJO_USERNAME: ${{ github.repository_owner }}
+@INDEX@          UV_INDEX_FORGEJO_USERNAME: @USER@
           UV_INDEX_FORGEJO_PASSWORD: ${{ secrets.PACKAGES_TOKEN }}
-        run: sh .forgejo/install.sh desktop
+        run: sh .@PROVIDER@/install.sh desktop
       - name: Install ZIP and exercise the plugin lifecycle
         env:
           PLUGIN_SHA256: ${{ needs.build.outputs.sha256 }}
@@ -77,25 +77,26 @@ jobs:
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [build, desktop]
-    runs-on: docker
+@WRITE@    runs-on: @RUNNER@
     timeout-minutes: 15
     container:
       image: qgis/qgis:@IMAGE@
     steps:
-      - run: apt-get update -qq && apt-get install -y --no-install-recommends git nodejs curl
-      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: apt-get update -qq && apt-get install -y --no-install-recommends git nodejs @CLI@
+      - uses: @CHECKOUT@
         with:
           persist-credentials: false
-      - uses: https://data.forgejo.org/actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a
+      - uses: @DOWNLOAD@
         with:
           name: plugin
           path: dist
-      - run: sh .forgejo/setup.sh build
+      - run: sh .@PROVIDER@/setup.sh build
       - name: Install verified tools
         env:
-          UV_INDEX_FORGEJO_USERNAME: ${{ github.repository_owner }}
+@INDEX@          UV_INDEX_FORGEJO_USERNAME: @USER@
           UV_INDEX_FORGEJO_PASSWORD: ${{ secrets.PACKAGES_TOKEN }}
-        run: sh .forgejo/install.sh build
+        run: sh .@PROVIDER@/install.sh build
+# FORGEJO
       - name: Check release identity and download fj
         run: |
           python3 - <<'PY'
@@ -128,3 +129,24 @@ jobs:
           printf '%s\n' "$RELEASE_TOKEN" | fj -H "${GITHUB_SERVER_URL#https://}" auth add-token
           unset RELEASE_TOKEN
           .venv/bin/qgsmith package publish "$1" --target forgejo --yes
+# GITHUB
+      - name: Publish the tested ZIP
+        env:
+          PLUGIN_SHA256: ${{ needs.build.outputs.sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          set -- dist/*.zip
+          test "$#" = 1
+          test "$(sha256sum "$1" | cut -d' ' -f1)" = "$PLUGIN_SHA256"
+          python3 - <<'PY'
+          import os, tomllib
+          with open('pyproject.toml', 'rb') as f:
+              config = tomllib.load(f)
+          target = config['tool']['qgsmith']['publish']['github']
+          if (target['repository'] != os.environ['GITHUB_REPOSITORY']
+                  or target['tag'] != 'v{version}' or target['provider'] != 'github'
+                  or 'refs/tags/v' + config['project']['version'] != os.environ['GITHUB_REF']):
+              raise SystemExit('Release target or version does not match the push')
+          PY
+          .venv/bin/qgsmith package publish "$1" --target github --yes

@@ -1,0 +1,83 @@
+workflow:
+  rules:
+@TAGS@    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH'
+
+stages: [build, test, deploy]
+default:
+  image:
+    name: qgis/qgis:@IMAGE@
+    entrypoint: [""]
+  before_script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends git
+    - sh .gitlab/setup.sh "$ROLE"
+    - UV_INDEX_FORGEJO_USERNAME="$PACKAGES_USERNAME" UV_INDEX_FORGEJO_PASSWORD="$PACKAGES_TOKEN" sh .gitlab/install.sh "$ROLE"
+    - unset PACKAGES_TOKEN
+
+build:
+  stage: build
+  variables:
+    ROLE: build
+  script:
+    - |
+@LINT@          .venv/bin/qgsmith project check
+@UNIT@          mode=''
+@MODE@          .venv/bin/qgsmith package build --yes --check $mode
+          set -- dist/*.zip
+          test "$#" = 1 && test -f "$1" || exit 1
+          sha256sum "$1" | awk '{print "PLUGIN_SHA256=" $1}' > plugin.env
+  artifacts:
+    paths: [dist/*.zip]
+    reports:
+      dotenv: plugin.env
+
+desktop:
+  stage: test
+  needs: [build]
+  image:
+    name: qgis/qgis:${QGIS_VERSION}
+    entrypoint: [""]
+  parallel:
+    matrix:
+      - QGIS_VERSION: @MATRIX@
+  variables:
+    ROLE: desktop
+    QGSMITH_DESKTOP_QPA: xcb
+  script:
+    - |
+      set -eu
+      set -- dist/*.zip
+      test "$#" = 1
+      xvfb-run -a .venv/bin/python -m pytest -v --qgis-smoke --qgis-reload \
+        --qgis-plugin "$1" --qgis-sha256 "$PLUGIN_SHA256"@EXTRA@
+# RELEASE JOB
+
+release:
+  stage: deploy
+  needs: [build, desktop]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_TAG =~ /^v/'
+  environment: release
+  variables:
+    ROLE: build
+  script:
+    - apt-get install -y --no-install-recommends glab
+    - |
+      set -eu
+      set -- dist/*.zip
+      test "$#" = 1
+      test "$(sha256sum "$1" | cut -d' ' -f1)" = "$PLUGIN_SHA256"
+      python3 - <<'PY'
+      import os, tomllib
+      with open('pyproject.toml', 'rb') as f:
+          config = tomllib.load(f)
+      target = config['tool']['qgsmith']['publish']['gitlab']
+      repo = os.environ['CI_SERVER_HOST'] + '/' + os.environ['CI_PROJECT_PATH']
+      if (target['repository'] != repo or target['provider'] != 'gitlab'
+              or target['tag'] != 'v{version}'
+              or 'v' + config['project']['version'] != os.environ['CI_COMMIT_TAG']):
+          raise SystemExit('Release target or version does not match the push')
+      PY
+      test -n "$GITLAB_TOKEN"
+      export GITLAB_HOST="$CI_SERVER_HOST"
+      .venv/bin/qgsmith package publish "$1" --target gitlab --yes

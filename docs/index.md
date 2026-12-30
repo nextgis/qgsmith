@@ -379,6 +379,23 @@ Conflicting or missing attachments require manual review, even with
 
 ### Development tools
 
+For GitHub Actions or GitLab CI, use `qgsmith tools setup --ci github` or
+`qgsmith tools setup --ci gitlab`. This creates `.github/workflows/plugin.yml`
+or `.gitlab-ci.yml` and two scripts under `.github/` or `.gitlab/`.
+Check `--diff` before replacing existing CI. Set `PACKAGES_INDEX` to the
+HTTPS simple index URL hosting the pinned wheels, `PACKAGES_USERNAME` to
+its user, and `PACKAGES_TOKEN` to a read-only secret. Use Actions variables
+for the first two on GitHub and CI/CD variables on GitLab. Restrict secrets
+to trusted branches and tags. Fork pull requests do not run these jobs.
+
+For `--release`, configure `[tool.qgsmith.publish.github]` with
+`provider = "github"`, `repository = "owner/maps"`, `tag = "v{version}"`.
+For GitLab use `[tool.qgsmith.publish.gitlab]`, `provider = "gitlab"`,
+`repository = "gitlab.com/group/maps"` and the same tag pattern.
+GitHub grants `contents: write` only to the release job. GitLab requires
+a protected `GITLAB_TOKEN` scoped to the `release` environment for `glab`.
+The jobs assume Linux x86-64 containers with apt packages for `gh` or `glab`.
+
 Generate a Forgejo Actions workflow with `qgsmith tools setup --ci forgejo`.
 Add `--release` to publish on `v{version}` tag pushes using the `forgejo`
 target above. Preview with `--diff` or `--dry-run`. Updating a different
