@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from qgsmith.cli.app import app
@@ -44,6 +45,48 @@ def project(tmp_path, monkeypatch):
 def configure(content: str) -> None:
     with Path("pyproject.toml").open("a", encoding="utf-8") as file:
         file.write(content)
+
+
+def test_forgejo_preview_and_update(project):
+    args = ("tools", "setup", "--ci", "forgejo")
+    root = project / ".forgejo"
+    assert (
+        len(data(run(*args, "--dry-run", "--json"))["tools"][0]["paths"]) == 3
+    )
+    assert "plugin.yml" in run(*args, "--diff").output
+    assert not root.exists()
+    assert run("tools", "check", "--ci", "forgejo").exit_code == 1
+    assert run(*args, "--release").exit_code != 0
+    assert run(*args).exit_code == 0
+    workflow = root / "workflows/plugin.yml"
+    assert run("tools", "check", "--ci", "forgejo").exit_code == 0
+    assert "forgejo" in run("tools", "list").output
+    jobs = yaml.safe_load(workflow.read_text())["jobs"]
+    assert set(jobs) == {"build", "desktop"}
+    assert jobs["desktop"]["strategy"]["matrix"]["version"] == ["3.44", "4.4"]
+    assert data(run(*args, "--json"))["completed"]["forgejo"] == []
+    workflow.write_text("custom")
+    (root / "setup.sh").unlink()
+    refused = run(*args, "--no-input")
+    assert refused.exit_code != 0 and "--yes" in refused.output
+    assert (
+        workflow.read_text() == "custom" and not (root / "setup.sh").exists()
+    )
+    configure(
+        '\n[tool.qgsmith.publish.forgejo]\nprovider="forgejo"\n'
+        'server="https://git.example.org"\nrepository="owner/maps"\n'
+    )
+    assert run(*args, "--release", "--yes").exit_code == 0
+    jobs = yaml.safe_load(workflow.read_text())["jobs"]
+    assert jobs["release"]["needs"] == ["build", "desktop"]
+    assert "package build" not in str(jobs["release"])
+    assert "needs.build.outputs.sha256" in str(jobs["release"])
+
+
+def test_forgejo_symlink(project, tmp_path):
+    (project / ".forgejo").symlink_to(tmp_path, target_is_directory=True)
+    assert run("tools", "setup", "--ci", "forgejo", "--yes").exit_code != 0
+    assert not (tmp_path / "setup.sh").exists()
 
 
 @pytest.mark.skipif(

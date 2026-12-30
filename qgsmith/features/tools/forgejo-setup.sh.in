@@ -1,0 +1,17 @@
+set -eu
+mkdir -p .qgsmith
+python3 - <<'PY'
+import hashlib, io, pathlib, urllib.request, zipfile
+url = 'https://files.pythonhosted.org/packages/82/2e/71128f4d8235d7d82560f0c9ab305f26880a2122e4402f464dff7aae14f1/uv-0.14.0-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl'
+data = urllib.request.urlopen(url, timeout=90).read()
+if hashlib.sha256(data).hexdigest() != 'db600d1278ae358b79cad74f956e1e147a9d234303dbf67c2749bb9f0446bb66':
+    raise SystemExit('Unexpected uv wheel checksum')
+with zipfile.ZipFile(io.BytesIO(data)) as wheel:
+    pathlib.Path('.qgsmith/uv').write_bytes(wheel.read('uv-0.14.0.data/scripts/uv'))
+PY
+chmod +x .qgsmith/uv
+.qgsmith/uv venv --python /usr/bin/python3 --system-site-packages .venv
+.qgsmith/uv pip install pytest==9.1.1
+if [ "$1" = build ]; then
+    .qgsmith/uv pip install 'packaging>=26.3' 'markdown-it-py>=4.2' PyYAML 'typer>=0.26' 'tomlkit>=0.13' bandit==1.9.4 detect-secrets==1.5.0 flake8==7.5.0
+fi

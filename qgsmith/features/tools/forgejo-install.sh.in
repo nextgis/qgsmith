@@ -1,0 +1,9 @@
+set -eu
+test -n "$UV_INDEX_FORGEJO_PASSWORD"
+index="${GITHUB_SERVER_URL%/}/api/packages/$UV_INDEX_FORGEJO_USERNAME/pypi/simple"
+if [ "$1" = build ]; then
+    requirement='qgsmith==0.1.0 --hash=sha256:6e16d18404187dde1e752660d48b0a897f930db7d3d37e912208930049a63420'
+else
+    requirement='pytest-qgsmith==0.1.0.dev4 --hash=sha256:057dbe3ca075b58ec04c0a3f8bda9a2ef947d552fb8ed7c231f5ea84ee05dab7'
+fi
+echo "$requirement" | .qgsmith/uv pip install --no-deps --require-hashes --no-cache --default-index "forgejo=$index" -r -

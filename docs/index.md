@@ -379,6 +379,31 @@ Conflicting or missing attachments require manual review, even with
 
 ### Development tools
 
+Generate a Forgejo Actions workflow with `qgsmith tools setup --ci forgejo`.
+Add `--release` to publish on `v{version}` tag pushes using the `forgejo`
+target above. Preview with `--diff` or `--dry-run`. Updating a different
+existing file requires confirmation (`--yes` for unattended replacement).
+Repeat `--release` when regenerating to keep publication enabled.
+`tools list` reports an existing workflow. `tools check --ci forgejo`
+checks that all three files exist without contacting the runner.
+
+The generated `.forgejo/workflows/plugin.yml`, `.forgejo/setup.sh` and
+`.forgejo/install.sh` belong to the plugin project. Review them before
+pushing. The workflow runs on pushes to `main` or `master` and on manual
+dispatch. Use trusted branches and protect release tags. It assumes an
+x86-64 Linux runner labelled `docker`, a `dist/` output directory and
+Forgejo Packages under the repository owner. Set `PACKAGES_TOKEN` to a
+read-only package token. The install script pins development wheels by
+version and SHA-256; update both for your own registry. Release jobs use
+the automatic repository token with `fj` and require release write access.
+
+The generator selects the 3.44 and 4.4 image lines within `requires-qgis`.
+It detects Ruff configuration and tests under `tests/` and `integration/`
+at generation time. Add plugin-specific dependencies to the setup script.
+The build uploads one checked ZIP; each Desktop job verifies its digest
+and runs the built-in lifecycle test twice in the same process. Publication
+waits for all Desktop jobs and verifies the digest again without rebuilding.
+
 `tools setup` takes any combination of `vscode`, `pre-commit`, `ruff` and
 `gitignore`, or `--all` for all four. `tools list` reports executable
 availability and project configuration; `tools check [NAME...]` checks

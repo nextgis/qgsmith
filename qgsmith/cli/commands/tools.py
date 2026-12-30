@@ -33,6 +33,7 @@ from qgsmith.features.qgis.models import QgisEnvironment
 from qgsmith.features.qgis.selection import QgisEnvironmentSelector
 from qgsmith.features.qgis.service import QgisDiscoveryService
 from qgsmith.features.tools.editor import QgisPythonEditorConfigurationFactory
+from qgsmith.features.tools.forgejo import ForgejoWorkflow
 from qgsmith.features.tools.gitignore import (
     GithubGitignoreSource,
     GitignoreConfigurator,
@@ -43,6 +44,7 @@ from qgsmith.features.tools.pre_commit import (
 )
 from qgsmith.features.tools.ruff import RuffConfigurator
 from qgsmith.features.tools.vscode import VscodeConfigurator
+from qgsmith.infrastructure.filesystem.text import AtomicTextWriter
 
 _TOOLS = ("vscode", "ruff", "pre-commit", "gitignore")
 Names = Annotated[
@@ -69,6 +71,9 @@ def list_tools(
 def check_tools(
     ctx: typer.Context,
     names: Names = None,
+    ci: str | None = typer.Option(
+        None, "--ci", help="Check Forgejo CI files."
+    ),
     json_output: Json = False,
     quiet: Quiet = False,
     verbose: Verbose = False,
@@ -77,6 +82,24 @@ def check_tools(
     log_level: LogLevel = None,
 ) -> None:
     """Check selected tool configuration locally without changing files."""
+    if ci is not None:
+        if ci != "forgejo" or names:
+            raise typer.BadParameter("Use --ci forgejo separately")
+        project = invocation(ctx).project()
+        paths = ForgejoWorkflow(project).paths
+        _verify_paths(paths)
+        missing = [
+            str(p.relative_to(project.root)) for p in paths if not p.is_file()
+        ]
+        ctx.obj.result(
+            {"missing": missing},
+            "Missing: " + ", ".join(missing)
+            if missing
+            else "Forgejo CI files present.",
+        )
+        if missing:
+            raise typer.Exit(1)
+        return
     _report_tools(ctx, names, check=True)
 
 
@@ -85,6 +108,20 @@ def _report_tools(
 ) -> None:
     project = invocation(ctx).project()
     rows = [_tool_status(project, name) for name in _selected(names)]
+    if not check and (project.root / ForgejoWorkflow.path).is_file():
+        files = ForgejoWorkflow(project).paths
+        _verify_paths(files)
+        rows.append(
+            {
+                "name": "forgejo",
+                "availability": "remote",
+                "executable": None,
+                "configuration": "configured"
+                if all(p.is_file() for p in files)
+                else "needs setup",
+                "detail": str(ForgejoWorkflow.path),
+            }
+        )
     text = [
         (row["name"], row["availability"], row["configuration"], row["detail"])
         for row in rows
@@ -154,6 +191,15 @@ def _is_configured(project: ProjectContext, name: str) -> bool:
 def setup_tools(
     ctx: typer.Context,
     names: Names = None,
+    ci: str | None = typer.Option(
+        None, "--ci", help="Generate CI for forgejo."
+    ),
+    release: bool = typer.Option(
+        False, "--release", help="Publish tested ZIPs on Forgejo version tags."
+    ),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Allow replacement of existing CI files."
+    ),
     all_tools: bool = typer.Option(
         False, "--all", help="Configure all supported tools."
     ),
@@ -188,6 +234,29 @@ def setup_tools(
     log_level: LogLevel = None,
 ) -> None:
     """Configure selected tools and update project configuration files."""
+    if ci is not None:
+        if (
+            ci != "forgejo"
+            or names
+            or all_tools
+            or install is not None
+            or qgis is not None
+        ):
+            raise typer.BadParameter(
+                "Use --ci forgejo separately from other tools"
+            )
+        _setup_ci(
+            invocation(ctx).project(),
+            ctx.obj,
+            release=release,
+            yes=yes,
+            no_input=no_input,
+            dry_run=dry_run,
+            diff=diff,
+        )
+        return
+    if release or yes:
+        raise typer.BadParameter("--release and --yes require --ci forgejo")
     if bool(names) == all_tools:
         raise typer.BadParameter("Specify tool names or --all")
     names = _selected(names)
@@ -239,6 +308,54 @@ def setup_tools(
     output.result(
         {"completed": completed, "hooksInstalled": hooks_installed},
         _tool_results(completed, hooks_installed),
+    )
+
+
+def _setup_ci(
+    project: ProjectContext,
+    output: Output,
+    *,
+    release: bool,
+    yes: bool,
+    no_input: bool,
+    dry_run: bool,
+    diff: bool,
+) -> None:
+    files = ForgejoWorkflow(project).files(release=release)
+    reports = [
+        _file_diff(project.root, path, text) for path, text in files.items()
+    ]
+    changes = {
+        p: t
+        for (p, t), report in zip(files.items(), reports, strict=True)
+        if report["changed"]
+    }
+    names = [p.relative_to(project.root).as_posix() for p in changes]
+    if dry_run or diff:
+        item = {
+            "tool": "forgejo",
+            **({"files": reports} if diff else {"paths": names}),
+        }
+        output.result(
+            {"tools": [item]},
+            "\n".join([*_preview_lines(item), "No changes applied."]),
+        )
+        return
+    existing = [name for name in names if (project.root / name).exists()]
+    if existing and not yes:
+        note = "Updating CI may overwrite your changes: " + ", ".join(existing)
+        if not output.can_prompt(no_input):
+            raise typer.BadParameter(
+                note + ". Review --diff and use --yes to continue."
+            )
+        typer.confirm(
+            note + ". Continue?", default=False, abort=True, err=True
+        )
+    if changes:
+        _verify_paths(changes)
+        AtomicTextWriter().write_many(tuple(changes.items()))
+    output.result(
+        {"completed": {"forgejo": names}}, "\n".join(names) or "No changes."
     )
 
 
